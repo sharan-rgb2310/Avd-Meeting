@@ -16,6 +16,7 @@ import Dropdown, { DropdownDivider, DropdownItem } from '../components/ui/Dropdo
 import TeamFormModal from '../components/teams/TeamFormModal'
 import { KEYS, getData } from '../services/storageService'
 import { createTeam, removeTeam, updateTeam } from '../services/teamsService'
+import { persistFormSubmission } from '../services/formDraftService'
 import useStore from '../hooks/useStore'
 import useLoading from '../hooks/useLoading'
 import usePagination from '../hooks/usePagination'
@@ -158,20 +159,23 @@ const Teams = () => {
         teams={teams}
         users={users}
         onClose={() => { setFormOpen(false); setEditing(null) }}
-        onSubmit={(values) => {
-          if (editing) {
-            updateTeam(editing.id, values)
-            toast('Team updated successfully.')
+        userId={user?.id}
+        onSubmit={async (values, draftId) => {
+          const previousTeams = getData(KEYS.teams, [])
+          const existingDraftRecord = previousTeams.find((team) => team.id === draftId)
+          const isUpdate = Boolean(editing || existingDraftRecord)
+          if (isUpdate) {
+            updateTeam(editing?.id || existingDraftRecord.id, values)
           } else {
             createTeam({
               ...values,
+              id: draftId,
               createdBy: user?.id || '',
               memberIds: Array.from(new Set([...(values.memberIds || []), user?.id].filter(Boolean))),
             })
-            toast('Team created.')
           }
-          setFormOpen(false)
-          setEditing(null)
+          await persistFormSubmission(KEYS.teams, previousTeams)
+          toast(isUpdate ? 'Team updated successfully.' : 'Team created.')
         }}
       />
 

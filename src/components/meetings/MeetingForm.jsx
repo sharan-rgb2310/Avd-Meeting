@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Repeat, Save, Send } from 'lucide-react'
 import { useToast } from '../../context/ToastContext'
+import DraftSaveStatus from '../common/DraftSaveStatus'
 import Card, { CardHeader } from '../ui/Card'
 import Button from '../ui/Button'
 import Input from '../ui/Input'
@@ -13,29 +14,37 @@ import { MEETING_STATUSES, MEETING_TYPES } from '../../data/seedData'
 import { validateMeeting } from '../../utils/validators'
 import { todayKey } from '../../utils/format'
 import { MANUAL_COMPANY, userName } from '../../utils/meetingHelpers'
+import usePersistentFormDraft from '../../hooks/usePersistentFormDraft'
 
 export const emptyMeeting = () => ({
   title: '', companyId: '', companyName: '', date: todayKey(), startTime: '10:00',
   type: 'Virtual', location: '', meetingLink: '', status: 'Scheduled', responsibleId: '', createdBy: '',
-  agenda: '', notes: '', decisions: '', actionItemsText: '', remarks: '', participantIds: [],
+  agenda: '', notes: '', decisions: '', actionItemsText: '', remarks: '', participantIds: [], manualCompany: false,
 })
 
-const MeetingForm = ({ initialValues, companies, users, onSubmit, onSaveDraft, onReschedule, submitLabel = 'Create meeting', title, description }) => {
+const MeetingForm = ({
+  initialValues, companies, users, userId, draftScope, onSubmit, onSaveDraft, onSuccess,
+  onReschedule, submitLabel = 'Create meeting', title, description,
+}) => {
   const navigate = useNavigate()
   const { toast } = useToast()
-  const [values, setValues] = useState(initialValues)
+  const draft = usePersistentFormDraft({
+    module: 'meetings',
+    scope: draftScope,
+    userId,
+    initialValues,
+  })
+  const { values, setValues } = draft
   const [errors, setErrors] = useState({})
-  // Company is either picked from the list or typed in when it isn't there yet.
-  const [manualCompany, setManualCompany] = useState(Boolean(!initialValues.companyId && initialValues.companyName))
+  const [saving, setSaving] = useState(false)
+  const manualCompany = Boolean(values.manualCompany)
 
   const setCompany = (e) => {
     const value = e.target.value
     if (value === MANUAL_COMPANY) {
-      setManualCompany(true)
-      setValues((v) => ({ ...v, companyId: '' }))
+      setValues((v) => ({ ...v, manualCompany: true, companyId: '' }))
     } else {
-      setManualCompany(false)
-      setValues((v) => ({ ...v, companyId: value, companyName: '' }))
+      setValues((v) => ({ ...v, manualCompany: false, companyId: value, companyName: '' }))
     }
     setErrors((prev) => ({ ...prev, companyId: undefined, companyName: undefined }))
   }
@@ -51,7 +60,7 @@ const MeetingForm = ({ initialValues, companies, users, onSubmit, onSaveDraft, o
     [users]
   )
 
-  const validateAndSave = (save) => {
+  const validate = () => {
     const next = validateMeeting(values, { manualCompany })
     setErrors(next)
     if (Object.keys(next).length) {
@@ -63,18 +72,42 @@ const MeetingForm = ({ initialValues, companies, users, onSubmit, onSaveDraft, o
         toast('Add a meeting location before saving.', 'warning')
       }
       document.querySelector('[aria-invalid="true"]')?.focus()
-      return
+      return false
     }
-    save(values)
+    return true
   }
 
-  const submit = (e) => {
+  const submit = async (e) => {
     e.preventDefault()
-    validateAndSave(onSubmit)
+    if (!validate()) return
+    setSaving(true)
+    try {
+      const result = await onSubmit(values, draft.draftId)
+      await draft.clearDraft()
+      onSuccess?.(result)
+    } catch (error) {
+      toast(error.message || 'The meeting could not be saved to the cloud. Your draft is retained.', 'warning')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const saveDraft = async () => {
+    setSaving(true)
+    try {
+      const { savedRemotely } = await draft.saveDraftNow()
+      toast(savedRemotely ? 'Draft saved.' : 'Draft saved on this device.', 'info')
+      await onSaveDraft?.(values, draft.draftId)
+    } catch (error) {
+      toast(`Draft saved on this device, but cloud sync failed: ${error.message}`, 'warning')
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (
     <form onSubmit={submit} noValidate className="grid gap-4 lg:grid-cols-3">
+      <fieldset disabled={!draft.ready || saving} className="contents">
       <Card className="order-1 lg:col-span-2">
         <CardHeader
           title={title}
@@ -89,6 +122,7 @@ const MeetingForm = ({ initialValues, companies, users, onSubmit, onSaveDraft, o
         />
         <div className="grid gap-4 p-5 sm:grid-cols-2">
           <Input label="Meeting title" value={values.title} onChange={set('title')} error={errors.title} placeholder="Q3 Strategy Alignment" containerClassName="sm:col-span-2" />
+          {!draft.ready ? <p className="hint sm:col-span-2">Restoring your draft…</p> : null}
           <Select
             label="Company"
             value={manualCompany ? MANUAL_COMPANY : values.companyId}
@@ -157,16 +191,18 @@ const MeetingForm = ({ initialValues, companies, users, onSubmit, onSaveDraft, o
           <Button type="button" variant="ghost" onClick={() => navigate(-1)}>
             Cancel
           </Button>
+          <DraftSaveStatus status={draft.status} />
           {onSaveDraft && (
-            <Button type="button" variant="secondary" icon={Save} onClick={() => validateAndSave(onSaveDraft)}>
+            <Button type="button" variant="secondary" icon={Save} disabled={!draft.ready} loading={saving} onClick={saveDraft}>
               Save draft
             </Button>
           )}
-          <Button type="submit" icon={Send}>
+          <Button type="submit" icon={Send} disabled={!draft.ready} loading={saving}>
             {submitLabel}
           </Button>
         </div>
       </Card>
+      </fieldset>
     </form>
   )
 }

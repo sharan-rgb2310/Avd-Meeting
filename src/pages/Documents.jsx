@@ -14,8 +14,11 @@ import Avatar from '../components/ui/Avatar'
 import Pagination from '../components/ui/Pagination'
 import Dropdown, { DropdownDivider, DropdownItem } from '../components/ui/Dropdown'
 import DocumentUploadModal from '../components/documents/DocumentUploadModal'
+import DraftSaveStatus from '../components/common/DraftSaveStatus'
 import { KEYS, getData } from '../services/storageService'
 import { createDocument, getDocumentFile, isPreviewable, removeDocument, renameDocument } from '../services/documentsService'
+import { persistFormSubmission } from '../services/formDraftService'
+import usePersistentFormDraft from '../hooks/usePersistentFormDraft'
 import useStore from '../hooks/useStore'
 import useLoading from '../hooks/useLoading'
 import usePagination from '../hooks/usePagination'
@@ -44,11 +47,17 @@ const Documents = () => {
   const [sort, setSort] = useState({ key: 'createdAt', dir: 'desc' })
   const [uploadOpen, setUploadOpen] = useState(false)
   const [renaming, setRenaming] = useState(null)
-  const [renameValue, setRenameValue] = useState('')
   const [previewing, setPreviewing] = useState(null)
   const [previewUrl, setPreviewUrl] = useState('')
   const [previewError, setPreviewError] = useState('')
   const [pendingDelete, setPendingDelete] = useState(null)
+  const renameDraft = usePersistentFormDraft({
+    module: 'documents',
+    scope: renaming ? `rename:${renaming.id}` : 'rename:none',
+    userId: user?.id,
+    enabled: Boolean(renaming),
+    initialValues: { name: renaming?.name || '' },
+  })
 
   const meetingTitle = (id) => meetings.find((m) => m.id === id)?.title || '—'
   const companyName = (id) => companies.find((c) => c.id === id)?.name || '—'
@@ -124,14 +133,12 @@ const Documents = () => {
     }
   }
 
-  const uploadDocument = async (values) => {
-    try {
-      await createDocument({ ...values, uploadedBy: user?.id }, user?.name)
-      toast('Document uploaded.')
-      setUploadOpen(false)
-    } catch (error) {
-      toast(error.message || 'The document could not be uploaded.', 'warning')
-    }
+  const uploadDocument = async (values, draftId) => {
+    const previousDocuments = getData(KEYS.documents, [])
+    const document = await createDocument({ ...values, id: draftId, uploadedBy: user?.id }, user?.name)
+    await persistFormSubmission(KEYS.documents, previousDocuments)
+    toast('Document uploaded.')
+    return document
   }
 
   const confirmDelete = async () => {
@@ -198,7 +205,7 @@ const Documents = () => {
               </DropdownItem>
               {canManageDocument(row) && (
                 <>
-                  <DropdownItem icon={Edit} onClick={() => { close(); setRenaming(row); setRenameValue(row.name) }}>
+                  <DropdownItem icon={Edit} onClick={() => { close(); setRenaming(row) }}>
                     Rename
                   </DropdownItem>
                   <DropdownDivider />
@@ -263,6 +270,7 @@ const Documents = () => {
         onClose={() => setUploadOpen(false)}
         meetings={meetings}
         companies={companies}
+        userId={user?.id}
         onSubmit={uploadDocument}
       />
 
@@ -276,12 +284,36 @@ const Documents = () => {
             <Button variant="secondary" onClick={() => setRenaming(null)}>
               Cancel
             </Button>
+            <DraftSaveStatus status={renameDraft.status} />
             <Button
-              onClick={() => {
-                if (!renameValue.trim()) return
-                renameDocument(renaming.id, renameValue.trim())
-                toast('Document renamed.')
-                setRenaming(null)
+              variant="secondary"
+              disabled={!renameDraft.ready}
+              onClick={async () => {
+                try {
+                  const { savedRemotely } = await renameDraft.saveDraftNow()
+                  toast(savedRemotely ? 'Draft saved.' : 'Draft saved on this device.', 'info')
+                  setRenaming(null)
+                } catch (error) {
+                  toast(`Draft saved on this device, but cloud sync failed: ${error.message}`, 'warning')
+                }
+              }}
+            >
+              Save draft
+            </Button>
+            <Button
+              disabled={!renameDraft.ready}
+              onClick={async () => {
+                if (!renameDraft.values.name.trim()) return
+                try {
+                  const previousDocuments = getData(KEYS.documents, [])
+                  renameDocument(renaming.id, renameDraft.values.name.trim())
+                  await persistFormSubmission(KEYS.documents, previousDocuments)
+                  await renameDraft.clearDraft()
+                  toast('Document renamed.')
+                  setRenaming(null)
+                } catch (error) {
+                  toast(error.message || 'The document could not be renamed. Your draft is retained.', 'warning')
+                }
               }}
             >
               Save name
@@ -289,7 +321,12 @@ const Documents = () => {
           </>
         }
       >
-        <Input label="Document name" value={renameValue} onChange={(e) => setRenameValue(e.target.value)} />
+        <Input
+          label="Document name"
+          value={renameDraft.values.name}
+          disabled={!renameDraft.ready}
+          onChange={(e) => renameDraft.setValues((values) => ({ ...values, name: e.target.value }))}
+        />
       </Modal>
 
       <Modal open={Boolean(previewing)} onClose={() => setPreviewing(null)} title={previewing?.name} size="lg">

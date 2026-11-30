@@ -2,7 +2,7 @@ export const DEPARTMENTS = ['Sales', 'Engineering', 'Product', 'Marketing', 'Ope
 export const ROLES = ['Admin', 'Manager', 'Group Manager', 'Editor', 'Viewer']
 export const LEGACY_ROLES = ['Team Member', 'Manual Add']
 export const USER_STATUSES = ['Activated', 'Invited', 'Inactive', 'Not Invited']
-export const AUTH_METHODS = ['Email', 'Google', 'Microsoft', 'Single Sign-On']
+export const AUTH_METHODS = ['Email', 'Google', 'Single Sign-On']
 export const COMPANY_STATUSES = ['Active', 'Inactive', 'Prospect', 'Customer']
 export const INDUSTRIES = ['Technology', 'Financial Services', 'Manufacturing', 'Healthcare', 'Media', 'Logistics', 'Security']
 export const MEETING_STATUSES = ['Scheduled', 'In Progress', 'Completed', 'Rescheduled', 'Cancelled', 'On Hold']
@@ -49,7 +49,7 @@ export const defaultSettings = {
   ],
   auth: {
     loginEnabled: true,
-    methods: { email: true, google: true, microsoft: false, sso: false, passwordless: false },
+    methods: { email: true, google: true, sso: false, passwordless: false },
     signUpMode: 'Open',
     allowedDomains: '',
     onboardingEnabled: true,

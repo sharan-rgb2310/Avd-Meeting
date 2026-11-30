@@ -145,7 +145,12 @@ const buildEmail = (action: string, meeting: any, recipients: any[], previous: a
     rows = keys.map((key) => {
       const changed = previous && String(previous[key] ?? "") !== String(meeting[key] ?? "");
       const oldValue = changed && showable(previous[key]) ? `<s style="color:#888">${formatEmailField(key, previous[key], action)}</s> &rarr; ` : "";
-      return `<tr${changed ? ' style="background:#fef3c7"' : ""}><td style="padding:6px 12px 0;width:180px"><b>${esc(LABELS[key] ?? key)}</b></td><td style="padding:6px 0">${oldValue}${formatEmailField(key, meeting[key], action)}</td></tr>`;
+      const label = action === "created" && key === "date"
+        ? "Scheduled Date"
+        : action === "created" && key === "startTime"
+          ? "Scheduled Time"
+          : LABELS[key] ?? key;
+      return `<tr${changed ? ' style="background:#fef3c7"' : ""}><td style="padding:6px 12px 0;width:180px"><b>${esc(label)}</b></td><td style="padding:6px 0">${oldValue}${formatEmailField(key, meeting[key], action)}</td></tr>`;
     }).join("");
 
     if (creatorName) rows += detailRow(action === "created" ? "Created by" : "Updated by", creatorName);
