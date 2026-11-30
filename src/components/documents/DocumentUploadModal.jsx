@@ -4,32 +4,110 @@ import Modal from '../ui/Modal'
 import Button from '../ui/Button'
 import Input from '../ui/Input'
 import Select from '../ui/Select'
+import DraftSaveStatus from '../common/DraftSaveStatus'
 import { DOCUMENT_TYPES } from '../../data/seedData'
-import { documentTypeFor } from '../../services/documentsService'
+import { documentTypeFor, getDraftFile, removeDraftFile, saveDraftFile } from '../../services/documentsService'
+import usePersistentFormDraft from '../../hooks/usePersistentFormDraft'
+import { useToast } from '../../context/ToastContext'
 import { fileSize } from '../../utils/format'
 import { required } from '../../utils/validators'
 import { supabase } from '../../utils/supabase'
+import {
+  deleteDraftAttachment,
+  downloadDraftAttachment,
+  uploadDraftAttachment,
+} from '../../services/formDraftService'
 
-const DocumentUploadModal = ({ open, onClose, onSubmit, meetings = [], companies = [], lockedMeetingId }) => {
-  const [values, setValues] = useState({ name: '', type: 'PDF', size: 0, meetingId: '', companyId: '' })
+const EMPTY = { name: '', type: 'PDF', size: 0, meetingId: '', companyId: '', file: null, attachmentPath: '' }
+
+const serializeValues = (values) => {
+  const { file, ...metadata } = values
+  return {
+    ...metadata,
+    fileName: file?.name || metadata.fileName || '',
+    fileType: file?.type || metadata.fileType || '',
+    size: file?.size ?? metadata.size ?? 0,
+  }
+}
+
+const DocumentUploadModal = ({ open, onClose, onSubmit, meetings = [], companies = [], lockedMeetingId, userId }) => {
+  const { toast } = useToast()
+  const attachmentPathRef = useRef('')
+  const meeting = meetings.find((item) => String(item.id) === String(lockedMeetingId))
+  const initialValues = {
+    ...EMPTY,
+    meetingId: lockedMeetingId || '',
+    companyId: meeting?.companyId || '',
+  }
+  const draft = usePersistentFormDraft({
+    module: 'documents',
+    scope: `upload:${lockedMeetingId || ''}`,
+    userId,
+    enabled: open,
+    initialValues,
+    serializeValues,
+    deserializeValues: async (payload, savedDraft) => {
+      let file = await getDraftFile(savedDraft.draftId)
+      if (!file && payload.attachmentPath) {
+        try {
+          const blob = await downloadDraftAttachment(payload.attachmentPath)
+          if (blob) file = new File([blob], payload.fileName || payload.name, { type: payload.fileType || blob.type })
+        } catch (error) {
+          console.warn('The cloud document draft attachment could not be restored:', error.message)
+        }
+      }
+      attachmentPathRef.current = payload.attachmentPath || ''
+      return {
+        ...EMPTY,
+        ...payload,
+        file,
+      }
+    },
+    onLocalSave: (savedDraft, values) => values.file
+      ? saveDraftFile(savedDraft.draftId, values.file)
+      : removeDraftFile(savedDraft.draftId),
+    prepareCloudDraft: async (savedDraft, values) => {
+      if (!supabase) return savedDraft
+      if (!values.file) {
+        const path = attachmentPathRef.current
+        if (path && path !== values.attachmentPath) {
+          await deleteDraftAttachment(path)
+          attachmentPathRef.current = ''
+        }
+        return savedDraft
+      }
+      const fingerprint = `${values.file.name}:${values.file.size}:${values.file.lastModified}`
+      if (savedDraft.payload.attachmentPath && savedDraft.payload.attachmentFingerprint === fingerprint) {
+        attachmentPathRef.current = savedDraft.payload.attachmentPath
+        return savedDraft
+      }
+      const path = await uploadDraftAttachment(savedDraft.userId, savedDraft.draftId, values.file)
+      attachmentPathRef.current = path
+      return {
+        ...savedDraft,
+        payload: { ...savedDraft.payload, attachmentPath: path, attachmentFingerprint: fingerprint },
+      }
+    },
+    onClear: async (savedDraft) => {
+      const path = attachmentPathRef.current || savedDraft?.payload?.attachmentPath
+      await deleteDraftAttachment(path)
+      if (savedDraft?.draftId) await removeDraftFile(savedDraft.draftId)
+      attachmentPathRef.current = ''
+    },
+  })
+  const { values, setValues } = draft
   const [errors, setErrors] = useState({})
   const [notice, setNotice] = useState('')
-  const [file, setFile] = useState(null)
   const [saving, setSaving] = useState(false)
   const fileRef = useRef(null)
 
   useEffect(() => {
-    if (!open) return
-    const meeting = meetings.find((m) => m.id === lockedMeetingId)
-    setValues({
-      name: '', type: 'PDF', size: 0,
-      meetingId: lockedMeetingId || '', companyId: meeting?.companyId || '',
-    })
-    setErrors({})
-    setNotice('')
-    setFile(null)
-    setSaving(false)
-  }, [open, lockedMeetingId, meetings])
+    if (open) {
+      setErrors({})
+      setNotice('')
+      setSaving(false)
+    }
+  }, [open, lockedMeetingId])
 
   const set = (key) => (e) => {
     const value = e?.target ? e.target.value : e
@@ -45,22 +123,45 @@ const DocumentUploadModal = ({ open, onClose, onSubmit, meetings = [], companies
 
   const pickFile = (file) => {
     if (!file) return
-    setFile(file)
-    setValues((v) => ({ ...v, name: file.name, type: documentTypeFor(file.name), size: file.size }))
-    setErrors((prev) => ({ ...prev, name: undefined }))
+    setValues((v) => ({
+      ...v,
+      file,
+      name: file.name,
+      type: documentTypeFor(file.name),
+      size: file.size,
+    }))
+    setErrors((prev) => ({ ...prev, name: undefined, file: undefined }))
     setNotice(supabase
       ? 'File access is limited to you and users who can access its linked meeting.'
       : 'File will be stored in this browser and available to preview and download here.')
   }
 
+  const saveDraft = async () => {
+    setSaving(true)
+    try {
+      const { savedRemotely } = await draft.saveDraftNow()
+      toast(savedRemotely ? 'Draft saved.' : 'Draft saved on this device.', 'info')
+      onClose()
+    } catch (error) {
+      toast(`Draft saved on this device, but cloud sync failed: ${error.message}`, 'warning')
+    } finally {
+      setSaving(false)
+    }
+  }
+
   const submit = async () => {
     const next = {}
     if (required(values.name)) next.name = 'Choose a file or enter a document name.'
+    if (!values.file) next.file = 'Select the file again to upload this document.'
     setErrors(next)
     if (Object.keys(next).length) return
     setSaving(true)
     try {
-      await onSubmit({ ...values, file })
+      await onSubmit(values, draft.draftId)
+      await draft.clearDraft()
+      onClose()
+    } catch (error) {
+      toast(error.message || 'The document could not be uploaded. Your draft is retained.', 'warning')
     } finally {
       setSaving(false)
     }
@@ -76,14 +177,18 @@ const DocumentUploadModal = ({ open, onClose, onSubmit, meetings = [], companies
         : 'Attach a file to a meeting. Files stay in this browser.'}
       footer={
         <>
-          <Button variant="secondary" onClick={onClose}>
+          <Button variant="secondary" disabled={saving} onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={submit} loading={saving}>Upload document</Button>
+          <DraftSaveStatus status={draft.status} />
+          <Button variant="secondary" disabled={!draft.ready} onClick={saveDraft} loading={saving}>Save draft</Button>
+          <Button disabled={!draft.ready} onClick={submit} loading={saving}>Upload document</Button>
         </>
       }
     >
       <div className="space-y-4">
+        {!draft.ready ? <p className="hint">Restoring your draft…</p> : null}
+        <fieldset disabled={!draft.ready || saving} className="contents">
         <button
           type="button"
           onClick={() => fileRef.current?.click()}
@@ -95,6 +200,7 @@ const DocumentUploadModal = ({ open, onClose, onSubmit, meetings = [], companies
           <span className="text-[13px] font-medium text-ink">Choose a file</span>
           <span className="text-xs text-muted">PDF, DOCX, XLSX, PPTX, PNG, JPG or MP4</span>
         </button>
+        {errors.file && <p className="text-xs text-danger">{errors.file}</p>}
         <input
           ref={fileRef}
           type="file"
@@ -115,8 +221,7 @@ const DocumentUploadModal = ({ open, onClose, onSubmit, meetings = [], companies
             <button
               type="button"
               onClick={() => {
-                setFile(null)
-                setValues((v) => ({ ...v, name: '', size: 0 }))
+                setValues((v) => ({ ...v, file: null, name: '', size: 0, attachmentPath: '' }))
               }}
               aria-label="Remove selected file"
               className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-ink"
@@ -134,6 +239,7 @@ const DocumentUploadModal = ({ open, onClose, onSubmit, meetings = [], companies
           <Select label="Meeting" value={values.meetingId} onChange={set('meetingId')} placeholder="No meeting" options={meetings.map((m) => ({ value: m.id, label: m.title }))} disabled={Boolean(lockedMeetingId)} />
           <Select label="Company" value={values.companyId} onChange={set('companyId')} placeholder="No company" options={companies.map((c) => ({ value: c.id, label: c.name }))} containerClassName="sm:col-span-2" />
         </div>
+        </fieldset>
       </div>
     </Modal>
   )

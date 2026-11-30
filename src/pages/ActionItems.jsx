@@ -12,6 +12,7 @@ import KanbanBoard from '../components/actionItems/KanbanBoard'
 import ActionItemFormModal from '../components/meetings/ActionItemFormModal'
 import { KEYS, getData } from '../services/storageService'
 import { createActionItem, moveActionItem, removeActionItem, updateActionItem } from '../services/actionItemsService'
+import { persistFormSubmission } from '../services/formDraftService'
 import useStore from '../hooks/useStore'
 import useLoading from '../hooks/useLoading'
 import { useToast } from '../context/ToastContext'
@@ -69,16 +70,17 @@ const ActionItems = () => {
     ? users.filter((person) => getMeetingParticipantIds(assigningMeeting).includes(String(person.id)))
     : users
 
-  const save = (values) => {
-    if (editing) {
-      updateActionItem(editing.id, values, user?.name)
-      toast('Action item updated.')
+  const save = async (values, draftId) => {
+    const previousActionItems = getData(KEYS.actionItems, [])
+    const existingDraftRecord = previousActionItems.find((item) => item.id === draftId)
+    const isUpdate = Boolean(editing || existingDraftRecord)
+    if (isUpdate) {
+      updateActionItem(editing?.id || existingDraftRecord.id, values, user?.name)
     } else {
-      createActionItem(values, user?.name, user?.id)
-      toast('Action item created.')
+      createActionItem({ ...values, id: draftId }, user?.name, user?.id)
     }
-    setFormOpen(false)
-    setEditing(null)
+    await persistFormSubmission(KEYS.actionItems, previousActionItems)
+    toast(isUpdate ? 'Action item updated.' : 'Action item created.')
   }
 
   return (
@@ -134,6 +136,7 @@ const ActionItems = () => {
       <ActionItemFormModal
         open={formOpen}
         item={editing}
+        userId={user?.id}
         onClose={() => { setFormOpen(false); setEditing(null) }}
         onSubmit={save}
         meetings={meetings}

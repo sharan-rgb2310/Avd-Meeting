@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { Chrome, Fingerprint, KeyRound, LockKeyhole, Mail, ShieldCheck, Building2, UserPlus } from 'lucide-react'
+import { Chrome, Fingerprint, KeyRound, LockKeyhole, Mail, ShieldCheck, UserPlus } from 'lucide-react'
 import PageHeader from '../components/common/PageHeader'
 import LoadingSkeleton from '../components/common/LoadingSkeleton'
 import Card, { CardHeader } from '../components/ui/Card'
@@ -16,7 +16,6 @@ import { KEYS, getData } from '../services/storageService'
 const METHODS = [
   { key: 'email', label: 'Email and password', description: 'Classic credentials with an optional one-time code.', icon: Mail },
   { key: 'google', label: 'Google', description: 'Allow members to sign in with a Google Workspace account.', icon: Chrome },
-  { key: 'microsoft', label: 'Microsoft', description: 'Allow members to sign in with Microsoft Entra ID.', icon: Building2 },
   { key: 'sso', label: 'Single Sign-On', description: 'SAML based SSO for your identity provider.', icon: KeyRound },
   { key: 'passwordless', label: 'Passwordless link', description: 'Send a one-time sign-in link instead of a password.', icon: Fingerprint },
 ]
@@ -61,7 +60,7 @@ const Authentication = () => {
     toast('Settings saved.')
   }
 
-  const activeMethods = Object.values(auth.methods).filter(Boolean).length
+  const activeMethods = METHODS.filter((method) => Boolean(auth.methods[method.key])).length
 
   if (loading) {
     return (

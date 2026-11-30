@@ -43,6 +43,21 @@ const getLocalFile = async (id) => {
   })
 }
 
+const deleteLocalFile = async (id) => {
+  const database = await openFileDatabase()
+  await new Promise((resolve, reject) => {
+    const transaction = database.transaction(FILE_STORE, 'readwrite')
+    transaction.objectStore(FILE_STORE).delete(id)
+    transaction.oncomplete = resolve
+    transaction.onerror = () => reject(transaction.error || new Error('The document file could not be removed.'))
+    transaction.onabort = () => reject(transaction.error || new Error('The document file could not be removed.'))
+  }).finally(() => database.close())
+}
+
+export const saveDraftFile = (draftId, file) => saveFile(`draft-${draftId}`, file)
+export const getDraftFile = (draftId) => getLocalFile(`draft-${draftId}`)
+export const removeDraftFile = (draftId) => deleteLocalFile(`draft-${draftId}`)
+
 export const getDocumentFile = async (id) => {
   if (!supabase) return getLocalFile(id)
 
@@ -82,7 +97,7 @@ export const listDocuments = () => getData(KEYS.documents, [])
 export const getDocument = (id) => findItem(KEYS.documents, id)
 
 export const createDocument = async (values, actorName = 'Someone') => {
-  const id = uid('doc')
+  const id = values.id || uid('doc')
   let fileKey = id
   if (values.file) {
     if (supabase) {
@@ -100,15 +115,19 @@ export const createDocument = async (values, actorName = 'Someone') => {
     }
   }
   const { file, ...metadata } = values
-  const doc = addItem(KEYS.documents, {
+  const documentValues = {
     id,
     size: 0,
     dataUrl: '',
     createdAt: new Date().toISOString(),
     ...metadata,
     ...(file ? { fileKey } : {}),
-  })
-  logActivity(`${actorName} uploaded ${doc.name}`, 'document', doc.id, doc.companyId)
+  }
+  const existing = findItem(KEYS.documents, id)
+  const doc = existing
+    ? updateItem(KEYS.documents, id, documentValues)
+    : addItem(KEYS.documents, documentValues)
+  if (!existing) logActivity(`${actorName} uploaded ${doc.name}`, 'document', doc.id, doc.companyId)
   return doc
 }
 

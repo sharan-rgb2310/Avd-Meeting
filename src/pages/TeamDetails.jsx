@@ -15,6 +15,7 @@ import LoadingSkeleton from '../components/common/LoadingSkeleton'
 import TeamFormModal from '../components/teams/TeamFormModal'
 import { KEYS, getData } from '../services/storageService'
 import { removeTeam, updateTeam } from '../services/teamsService'
+import { persistFormSubmission } from '../services/formDraftService'
 import useStore from '../hooks/useStore'
 import useLoading from '../hooks/useLoading'
 import { useToast } from '../context/ToastContext'
@@ -172,11 +173,13 @@ const TeamDetails = () => {
         team={team}
         teams={teams}
         users={users}
+        userId={user?.id}
         onClose={() => setEditOpen(false)}
-        onSubmit={(values) => {
+        onSubmit={async (values) => {
+          const previousTeams = getData(KEYS.teams, [])
           updateTeam(team.id, values)
+          await persistFormSubmission(KEYS.teams, previousTeams)
           toast('Team updated successfully.')
-          setEditOpen(false)
         }}
       />
 

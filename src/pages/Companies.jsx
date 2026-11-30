@@ -16,6 +16,7 @@ import Dropdown, { DropdownDivider, DropdownItem } from '../components/ui/Dropdo
 import CompanyFormModal from '../components/companies/CompanyFormModal'
 import { KEYS, getData } from '../services/storageService'
 import { createCompany, removeCompany, updateCompany } from '../services/companiesService'
+import { persistFormSubmission } from '../services/formDraftService'
 import useStore from '../hooks/useStore'
 import useLoading from '../hooks/useLoading'
 import usePagination from '../hooks/usePagination'
@@ -61,16 +62,17 @@ const Companies = () => {
   const canManageCompany = (company) =>
     !company.workspaceOwnerId || company.workspaceOwnerId === user?.id
 
-  const save = (values) => {
-    if (editing) {
-      updateCompany(editing.id, values)
-      toast('Company updated successfully.')
+  const save = async (values, draftId) => {
+    const previousCompanies = getData(KEYS.companies, [])
+    const existingDraftRecord = previousCompanies.find((company) => company.id === draftId)
+    const isUpdate = Boolean(editing || existingDraftRecord)
+    if (isUpdate) {
+      updateCompany(editing?.id || existingDraftRecord.id, values)
     } else {
-      createCompany(values)
-      toast('Company created successfully.')
+      createCompany({ ...values, id: draftId })
     }
-    setFormOpen(false)
-    setEditing(null)
+    await persistFormSubmission(KEYS.companies, previousCompanies)
+    toast(isUpdate ? 'Company updated successfully.' : 'Company created successfully.')
   }
 
   const confirmDelete = () => {
@@ -220,7 +222,13 @@ const Companies = () => {
         {!loading && <Pagination page={page} totalPages={totalPages} onChange={setPage} count={count} pageSize={pageSize} />}
       </Card>
 
-      <CompanyFormModal open={formOpen} company={editing} onClose={() => { setFormOpen(false); setEditing(null) }} onSubmit={save} />
+      <CompanyFormModal
+        open={formOpen}
+        company={editing}
+        userId={user?.id}
+        onClose={() => { setFormOpen(false); setEditing(null) }}
+        onSubmit={save}
+      />
       <ConfirmDialog
         open={Boolean(pendingDelete)}
         onClose={() => setPendingDelete(null)}

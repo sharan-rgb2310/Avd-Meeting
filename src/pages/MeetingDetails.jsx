@@ -25,8 +25,9 @@ import { KEYS, getData } from '../services/storageService'
 import {
   addParticipant, removeMeeting, removeParticipant, rescheduleMeeting, setMeetingStatus,
 } from '../services/meetingsService'
-import { createActionItem, removeActionItem } from '../services/actionItemsService'
+import { createActionItem, removeActionItem, updateActionItem } from '../services/actionItemsService'
 import { createDocument, removeDocument } from '../services/documentsService'
+import { persistFormSubmission } from '../services/formDraftService'
 import useStore from '../hooks/useStore'
 import useLoading from '../hooks/useLoading'
 import { useToast } from '../context/ToastContext'
@@ -414,14 +415,18 @@ const MeetingDetails = () => {
         companies={companies}
         users={users}
         lockedMeetingId={meeting.id}
-        onSubmit={(values) => {
-          createActionItem(
-            { ...values, companyId: values.companyId || meeting.companyId },
-            user?.name,
-            user?.id
-          )
+        userId={user?.id}
+        onSubmit={async (values, draftId) => {
+          const item = { ...values, id: draftId, companyId: values.companyId || meeting.companyId }
+          const previousActionItems = getData(KEYS.actionItems, [])
+          const existing = previousActionItems.find((actionItem) => actionItem.id === draftId)
+          if (existing) {
+            updateActionItem(draftId, item, user?.name)
+          } else {
+            createActionItem(item, user?.name, user?.id)
+          }
+          await persistFormSubmission(KEYS.actionItems, previousActionItems)
           toast('Action item created.')
-          setActionOpen(false)
         }}
       />
 
@@ -431,17 +436,16 @@ const MeetingDetails = () => {
         meetings={[meeting]}
         companies={companies}
         lockedMeetingId={meeting.id}
-        onSubmit={async (values) => {
-          try {
-            await createDocument(
-              { ...values, uploadedBy: user?.id, companyId: values.companyId || meeting.companyId },
-              user?.name
-            )
-            toast('Document uploaded.')
-            setUploadOpen(false)
-          } catch (error) {
-            toast(error.message || 'The document could not be uploaded.', 'warning')
-          }
+        userId={user?.id}
+        onSubmit={async (values, draftId) => {
+          const previousDocuments = getData(KEYS.documents, [])
+          const document = await createDocument(
+            { ...values, id: draftId, uploadedBy: user?.id, companyId: values.companyId || meeting.companyId },
+            user?.name
+          )
+          await persistFormSubmission(KEYS.documents, previousDocuments)
+          toast('Document uploaded.')
+          return document
         }}
       />
 

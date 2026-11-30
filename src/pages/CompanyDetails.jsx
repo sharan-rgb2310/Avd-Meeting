@@ -18,7 +18,8 @@ import CompanyFormModal from '../components/companies/CompanyFormModal'
 import ActionItemFormModal from '../components/meetings/ActionItemFormModal'
 import { KEYS, getData } from '../services/storageService'
 import { removeCompany, updateCompany } from '../services/companiesService'
-import { createActionItem } from '../services/actionItemsService'
+import { createActionItem, updateActionItem } from '../services/actionItemsService'
+import { persistFormSubmission } from '../services/formDraftService'
 import { listActivity } from '../services/dashboardService'
 import useStore from '../hooks/useStore'
 import useLoading from '../hooks/useLoading'
@@ -233,11 +234,13 @@ const CompanyDetails = () => {
       <CompanyFormModal
         open={editOpen}
         company={company}
+        userId={user?.id}
         onClose={() => setEditOpen(false)}
-        onSubmit={(values) => {
+        onSubmit={async (values) => {
+          const previousCompanies = getData(KEYS.companies, [])
           updateCompany(company.id, values)
+          await persistFormSubmission(KEYS.companies, previousCompanies)
           toast('Company updated successfully.')
-          setEditOpen(false)
         }}
       />
 
@@ -248,10 +251,14 @@ const CompanyDetails = () => {
         companies={companies}
         users={users}
         lockedCompanyId={company.id}
-        onSubmit={(values) => {
-          createActionItem(values, user?.name, user?.id)
+        userId={user?.id}
+        onSubmit={async (values, draftId) => {
+          const previousActionItems = getData(KEYS.actionItems, [])
+          const existing = previousActionItems.find((item) => item.id === draftId)
+          if (existing) updateActionItem(draftId, values, user?.name)
+          else createActionItem({ ...values, id: draftId }, user?.name, user?.id)
+          await persistFormSubmission(KEYS.actionItems, previousActionItems)
           toast('Action item created.')
-          setActionOpen(false)
         }}
       />
 

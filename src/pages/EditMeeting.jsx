@@ -7,6 +7,7 @@ import ErrorState from '../components/common/ErrorState'
 import LoadingSkeleton from '../components/common/LoadingSkeleton'
 import { KEYS, getData } from '../services/storageService'
 import { rescheduleMeeting, updateMeeting } from '../services/meetingsService'
+import { persistFormSubmission } from '../services/formDraftService'
 import useStore from '../hooks/useStore'
 import useLoading from '../hooks/useLoading'
 import { useToast } from '../context/ToastContext'
@@ -34,6 +35,7 @@ const EditMeeting = () => {
       // Meetings saved before Department existed fall back to their team's department.
       department: meetingDepartment(meeting, teams),
       companyName: meeting.companyName || '',
+      manualCompany: !meeting.companyId && Boolean(meeting.companyName),
       responsibleId: meeting.responsibleId || '',
       actionItemsText: meeting.actionItemsText || '',
       remarks: meeting.remarks || '',
@@ -65,14 +67,24 @@ const EditMeeting = () => {
         title="Meeting details"
         description="Changes save to your workspace immediately."
         initialValues={initial}
+        userId={user?.id}
+        draftScope={`edit:${meeting.id}`}
         companies={companies}
         teams={teams}
         users={users}
         submitLabel="Save changes"
         onReschedule={() => setRescheduleOpen(true)}
-        onSubmit={({ participantIds, createdBy, ...values }) => {
+        onSubmit={async (formValues) => {
+          const previousMeetings = getData(KEYS.meetings, [])
+          const { participantIds, createdBy, manualCompany, ...values } = formValues
           updateMeeting(meeting.id, { ...values, participants: toParticipants(participantIds, organizerId) }, user?.name)
+          await persistFormSubmission(KEYS.meetings, previousMeetings)
           toast('Meeting updated successfully.')
+          return meeting
+        }}
+        onSuccess={() => navigate(`/meetings/${meeting.id}`)}
+        onSaveDraft={() => {
+          toast('Draft saved. Your original meeting remains unchanged until you submit the edit.', 'info')
           navigate(`/meetings/${meeting.id}`)
         }}
       />

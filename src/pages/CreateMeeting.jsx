@@ -4,7 +4,8 @@ import PageHeader from '../components/common/PageHeader'
 import MeetingForm, { emptyMeeting } from '../components/meetings/MeetingForm'
 import LoadingSkeleton from '../components/common/LoadingSkeleton'
 import { KEYS, getData } from '../services/storageService'
-import { createMeeting } from '../services/meetingsService'
+import { createMeeting, updateMeeting } from '../services/meetingsService'
+import { persistFormSubmission } from '../services/formDraftService'
 import { pushNotification } from '../services/notificationsService'
 import useStore from '../hooks/useStore'
 import useLoading from '../hooks/useLoading'
@@ -39,26 +40,6 @@ const CreateMeeting = () => {
     }
   }, [params, user, teams])
 
-  const save = (values, status) => {
-    const { participantIds, ...rest } = values
-    const meeting = createMeeting(
-      {
-        ...rest,
-        status: status || rest.status,
-        createdBy: user?.id,
-        participants: toParticipants(participantIds, user?.id),
-      },
-      user?.name
-    )
-    pushNotification({
-      type: 'meeting',
-      title: `${meeting.title} was scheduled`,
-      body: `${formatDate(meeting.date)} at ${formatTime(meeting.startTime)}.`,
-      link: `/meetings/${meeting.id}`,
-    })
-    return meeting
-  }
-
   if (loading) return <LoadingSkeleton rows={8} />
 
   return (
@@ -68,19 +49,48 @@ const CreateMeeting = () => {
         title="Meeting details"
         description="Everything here can be changed later from the meeting page."
         initialValues={initial}
+        userId={user?.id}
+        draftScope="create"
         companies={companies}
         teams={teams}
         users={users}
         submitLabel="Create meeting"
-        onSubmit={(values) => {
-          const meeting = save(values)
+        onSubmit={async (values, draftId) => {
+          const previousMeetings = getData(KEYS.meetings, [])
+          const { participantIds, ...rest } = values
+          delete rest.createdBy
+          delete rest.manualCompany
+          const existing = previousMeetings.find((meeting) => meeting.id === draftId)
+          const meeting = existing
+            ? updateMeeting(draftId, {
+                ...rest,
+                participants: toParticipants(participantIds, user?.id),
+              }, user?.name)
+            : createMeeting(
+                {
+                  ...rest,
+                  id: draftId,
+                  createdBy: user?.id,
+                  participants: toParticipants(participantIds, user?.id),
+                },
+                user?.name
+              )
+          await persistFormSubmission(KEYS.meetings, previousMeetings)
+          if (!existing) {
+            pushNotification({
+              type: 'meeting',
+              title: `${meeting.title} was scheduled`,
+              body: `${formatDate(meeting.date)} at ${formatTime(meeting.startTime)}.`,
+              link: `/meetings/${meeting.id}`,
+            })
+          }
           toast('Meeting created successfully.')
-          navigate(`/meetings/${meeting.id}`)
+          return meeting
         }}
-        onSaveDraft={(values) => {
-          const meeting = save(values, 'On Hold')
-          toast('Draft saved. The meeting is on hold until you publish it.', 'info')
-          navigate(`/meetings/${meeting.id}`)
+        onSuccess={(meeting) => navigate(`/meetings/${meeting.id}`)}
+        onSaveDraft={() => {
+          toast('Draft saved. You can continue it when you return to create a meeting.', 'info')
+          navigate('/meetings')
         }}
       />
     </div>
