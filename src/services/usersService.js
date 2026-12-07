@@ -69,27 +69,38 @@ export const getUser = (id) => findItem(KEYS.users, id)
 export const createUser = async (values) => {
   if (supabase) {
     await invokeUserFunction({
-      action: 'inviteUser',
+      action: 'createUser',
       name: values.name,
       email: values.email,
+      password: values.password,
       role: values.role,
       department: values.department,
       title: values.title,
       phone: values.phone,
     })
-    await syncUserDirectory()
-    return true
+    try {
+      await syncUserDirectory()
+      return {}
+    } catch (error) {
+      return {
+        directorySyncError: error instanceof Error
+          ? error.message
+          : 'The user directory could not be refreshed.',
+      }
+    }
   }
 
   const role = normalizeRole(values.role)
   guardLocalAdminChange(null, role)
+  const userValues = { ...values }
+  delete userValues.password
   return addItem(KEYS.users, {
     id: uid('usr'),
     status: 'Invited',
     authMethod: 'Email',
     lastSeen: null,
     createdAt: new Date().toISOString(),
-    ...values,
+    ...userValues,
     role,
   })
 }
