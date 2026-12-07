@@ -118,6 +118,58 @@ Deno.serve(async (request) => {
       return jsonResponse({ ok: true, userId: data.user.id });
     }
 
+    if (payload.action === "createUser") {
+      if (!callerIsAdmin) throw new AuthorizationError("Only an administrator can create workspace users.");
+      const name = requiredText(payload.name, "Name", 120);
+      const email = requiredText(payload.email, "Email", 254).toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new RequestError("Enter a valid email address.");
+      if (typeof payload.password !== "string" || payload.password.length === 0) {
+        throw new RequestError("A password is required.");
+      }
+      const role = validateRole(payload.role);
+      if (!role) throw new RequestError("A role is required.");
+      const department = optionalText(payload.department, "Department", 100);
+      const title = optionalText(payload.title, "Job title", 120);
+      const phone = optionalText(payload.phone, "Phone", 40);
+
+      const { data, error } = await admin.auth.admin.createUser({
+        email,
+        password: payload.password,
+        email_confirm: true,
+        user_metadata: { name, role, department, title },
+      });
+      if (error) throw error;
+      if (!data.user) throw new Error("Supabase did not create the account.");
+
+      const { error: profileError } = await admin.from("profiles").upsert(
+        {
+          id: data.user.id,
+          email,
+          name,
+          role,
+          status: "Activated",
+          department,
+          title,
+          phone,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "id" },
+      );
+      if (profileError) {
+        const { error: profileCleanupError } = await admin.from("profiles").delete().eq("id", data.user.id);
+        if (profileCleanupError) {
+          console.error("Could not clean up the profile for an account whose creation failed:", profileCleanupError);
+        }
+        const { error: accountCleanupError } = await admin.auth.admin.deleteUser(data.user.id);
+        if (accountCleanupError) {
+          console.error("Could not clean up an Auth account whose profile creation failed:", accountCleanupError);
+        }
+        throw profileError;
+      }
+
+      return jsonResponse({ ok: true, userId: data.user.id });
+    }
+
     if (payload.action === "updateSelf") {
       const name = requiredText(payload.name, "Name", 120);
       const role = validateRole(payload.role);

@@ -3,11 +3,12 @@ import Modal from '../ui/Modal'
 import Button from '../ui/Button'
 import Input from '../ui/Input'
 import Select from '../ui/Select'
+import { Eye, EyeOff } from 'lucide-react'
 import { AUTH_METHODS, DEPARTMENTS, USER_STATUSES } from '../../data/seedData'
 import { isEmail, required } from '../../utils/validators'
 
 const EMPTY = {
-  name: '', email: '', role: '', status: 'Invited', authMethod: 'Email',
+  name: '', email: '', password: '', role: '', status: 'Invited', authMethod: 'Email',
   teamId: '', department: 'Sales', phone: '', title: '',
 }
 
@@ -25,11 +26,15 @@ const UserFormModal = ({
   const [values, setValues] = useState(EMPTY)
   const [errors, setErrors] = useState({})
   const [submitting, setSubmitting] = useState(false)
+  const [showPassword, setShowPassword] = useState(false)
 
   useEffect(() => {
     if (open) {
-      setValues(user ? { ...EMPTY, ...user } : EMPTY)
+      setValues(user ? { ...EMPTY, ...user, password: '' } : EMPTY)
       setErrors({})
+      setShowPassword(false)
+    } else {
+      setValues((current) => ({ ...current, password: '' }))
     }
   }, [open, user])
 
@@ -46,6 +51,7 @@ const UserFormModal = ({
     else if (!isEmail(values.email)) next.email = 'Enter a valid email address.'
     else if (existingEmails.includes(values.email.trim().toLowerCase()) && values.email !== user?.email)
       next.email = 'Someone in the workspace already uses this email.'
+    if (!user && !selfEdit && cloudMode && !values.password) next.password = 'Enter a password for this account.'
     if (!selfEdit && !values.role?.trim()) next.role = 'Enter a role to assign this account.'
     else if (values.role?.trim().length > 80) next.role = 'Role must be 80 characters or fewer.'
     setErrors(next)
@@ -62,7 +68,7 @@ const UserFormModal = ({
     <Modal
       open={open}
       onClose={onClose}
-      title={selfEdit ? 'Edit your profile' : user ? 'Edit user' : cloudMode ? 'Invite user' : 'Add user'}
+      title={selfEdit ? 'Edit your profile' : user ? 'Edit user' : 'Add user'}
       description={
         selfEdit
           ? 'Update your own account details. Admin access is limited to three accounts.'
@@ -71,7 +77,7 @@ const UserFormModal = ({
               ? 'Update this account’s directory details.'
               : 'Update this local directory entry.'
             : cloudMode
-              ? 'Send an email invitation to create a Supabase account.'
+              ? 'Create a Supabase account with immediate sign-in access.'
               : 'Add a local directory entry. Account invitations require Supabase.'
       }
       footer={
@@ -80,7 +86,7 @@ const UserFormModal = ({
             Cancel
           </Button>
           <Button onClick={submit} loading={submitting}>
-            {selfEdit || user ? 'Save changes' : cloudMode ? 'Send invite' : 'Add user'}
+            {selfEdit || user ? 'Save changes' : 'Add user'}
           </Button>
         </>
       }
@@ -115,6 +121,27 @@ const UserFormModal = ({
           />
         )}
         <Select label="Department" value={values.department} onChange={set('department')} options={DEPARTMENTS} />
+        {!user && !selfEdit && cloudMode && (
+          <Input
+            label="Password"
+            type={showPassword ? 'text' : 'password'}
+            autoComplete="new-password"
+            value={values.password}
+            onChange={set('password')}
+            error={errors.password}
+            placeholder="Enter a password"
+            trailing={
+              <button
+                type="button"
+                onClick={() => setShowPassword((visible) => !visible)}
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                className="rounded-lg p-1.5 text-muted transition-colors hover:bg-slate-100 hover:text-ink"
+              >
+                {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+              </button>
+            }
+          />
+        )}
         {!cloudMode && !selfEdit && (
           <>
             <Select label="Status" value={values.status} onChange={set('status')} options={USER_STATUSES} />

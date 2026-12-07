@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Ban, CheckCircle2, Edit, MoreHorizontal, Trash2, UserPlus, Users as UsersIcon } from 'lucide-react'
+import { Ban, CheckCircle2, Copy, Edit, MoreHorizontal, Trash2, UserPlus, Users as UsersIcon } from 'lucide-react'
 import PageHeader from '../components/common/PageHeader'
 import FilterBar from '../components/common/FilterBar'
 import EmptyState from '../components/common/EmptyState'
@@ -8,6 +8,7 @@ import Card from '../components/ui/Card'
 import Table from '../components/ui/Table'
 import Button from '../components/ui/Button'
 import Badge from '../components/ui/Badge'
+import Modal from '../components/ui/Modal'
 import StatusBadge from '../components/ui/StatusBadge'
 import Avatar from '../components/ui/Avatar'
 import Pagination from '../components/ui/Pagination'
@@ -55,6 +56,7 @@ const UsersPage = () => {
   const [deleting, setDeleting] = useState(false)
   const [pendingAdminAction, setPendingAdminAction] = useState(null)
   const [managingAccount, setManagingAccount] = useState(false)
+  const [createdCredentials, setCreatedCredentials] = useState(null)
   const isAdmin = Boolean(supabase && currentUser?.role === 'Admin')
 
   const rows = useMemo(() => {
@@ -73,6 +75,18 @@ const UsersPage = () => {
     setRole('')
     setStatus('')
     setAuthMethod('')
+  }
+
+  const copyCredentials = async () => {
+    if (!createdCredentials) return
+    try {
+      await navigator.clipboard.writeText(
+        `Email: ${createdCredentials.email}\nPassword: ${createdCredentials.password}`
+      )
+      toast('Credentials copied to clipboard.')
+    } catch {
+      toast('Credentials could not be copied. Please copy them manually.', 'warning')
+    }
   }
 
   const columns = [
@@ -228,8 +242,17 @@ const UsersPage = () => {
               else await updateManagedUser(editing.id, values)
               toast(selfEdit ? 'Your account was updated.' : 'User account updated.')
             } else {
-              await createUser(values)
-              toast(supabase ? `Invitation sent to ${values.email}.` : 'Local directory entry added.')
+              const result = await createUser(values)
+              if (supabase) {
+                setCreatedCredentials({ email: values.email.trim().toLowerCase(), password: values.password })
+                if (result.directorySyncError) {
+                  toast(`Account created, but the directory could not be refreshed: ${result.directorySyncError}`, 'warning')
+                } else {
+                  toast(`Account created for ${values.email}.`)
+                }
+              } else {
+                toast('Local directory entry added.')
+              }
             }
             setFormOpen(false)
             setEditing(null)
@@ -238,6 +261,37 @@ const UsersPage = () => {
           }
         }}
       />
+
+      <Modal
+        open={Boolean(createdCredentials)}
+        onClose={() => setCreatedCredentials(null)}
+        title="User account created"
+        description="The user can sign in now with these credentials."
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setCreatedCredentials(null)}>
+              Done
+            </Button>
+            <Button icon={Copy} onClick={copyCredentials}>
+              Copy Credentials
+            </Button>
+          </>
+        }
+      >
+        {createdCredentials && (
+          <div className="space-y-3">
+            <div className="rounded-xl border border-line bg-slate-50 px-4 py-3">
+              <p className="text-xs font-medium text-muted">Email</p>
+              <p className="mt-1 break-all text-sm text-ink">{createdCredentials.email}</p>
+            </div>
+            <div className="rounded-xl border border-line bg-slate-50 px-4 py-3">
+              <p className="text-xs font-medium text-muted">Password</p>
+              <p className="mt-1 break-all font-mono text-sm text-ink">{createdCredentials.password}</p>
+            </div>
+            <p className="text-xs text-muted">Share these credentials securely. This password will no longer be shown after you close this dialog.</p>
+          </div>
+        )}
+      </Modal>
 
       <ConfirmDialog
         open={Boolean(pendingDelete)}
