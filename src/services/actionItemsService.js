@@ -10,7 +10,7 @@ export const createActionItem = (values, actorName = 'Someone', actorId = '') =>
     id: uid('act'),
     status: 'To Do',
     priority: 'Medium',
-    description: '',
+    remarks: '',
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     ...values,

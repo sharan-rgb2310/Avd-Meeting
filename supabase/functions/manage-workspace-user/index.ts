@@ -1,4 +1,11 @@
 import { createClient } from "@supabase/supabase-js";
+import {
+  getManagedEmailPermissionError,
+  EmailChangeError,
+  isValidEmailAddress,
+  prepareEmailChange,
+  requestEmailChange,
+} from "./emailChange.js";
 
 declare const Deno: {
   env: { get(name: string): string | undefined };
@@ -11,7 +18,13 @@ const corsHeaders = {
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
-class RequestError extends Error {}
+class RequestError extends Error {
+  status: number;
+  constructor(message: string, status = 400) {
+    super(message);
+    this.status = status;
+  }
+}
 class AuthorizationError extends Error {}
 
 const jsonResponse = (body: Record<string, unknown>, status = 200) =>
@@ -19,6 +32,14 @@ const jsonResponse = (body: Record<string, unknown>, status = 200) =>
     status,
     headers: { ...corsHeaders, "Content-Type": "application/json" },
   });
+
+const getErrorMessage = (error: unknown) => {
+  if (error instanceof Error) return error.message;
+  if (error && typeof error === "object" && "message" in error && typeof error.message === "string") {
+    return error.message;
+  }
+  return "The account operation failed.";
+};
 
 const requiredText = (value: unknown, label: string, maxLength: number) => {
   if (typeof value !== "string" || !value.trim()) throw new RequestError(`${label} is required.`);
@@ -35,16 +56,104 @@ const optionalText = (value: unknown, label: string, maxLength: number) => {
   return text || null;
 };
 
+const escapeHtml = (value: string) =>
+  value.replace(/[&<>"']/g, (character) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[character]!));
+
+const requestVerifiedEmailChange = async (
+  admin: ReturnType<typeof createClient>,
+  currentUser: { email?: string | null; new_email?: string | null },
+  requestedEmail: string | undefined,
+  userId: string,
+) => {
+  const plan = prepareEmailChange({ currentUser, requestedEmail });
+  if (!plan || plan.status === "pending_verification") return plan;
+
+  const escapedEmailPattern = plan.email.replace(/[\\%_]/g, "\\$&");
+  const { data: duplicateProfile, error: duplicateProfileError } = await admin
+    .from("profiles")
+    .select("id")
+    .ilike("email", escapedEmailPattern)
+    .neq("id", userId)
+    .maybeSingle();
+  if (duplicateProfileError) {
+    console.error("Could not validate profile email uniqueness:", duplicateProfileError);
+    throw new RequestError("Email availability could not be checked. Please try again.", 503);
+  }
+  if (duplicateProfile) {
+    throw new EmailChangeError("Another account already uses this email address.", 409);
+  }
+
+  const apiKey = Deno.env.get("BREVO_API_KEY");
+  const sender = Deno.env.get("BREVO_SENDER_EMAIL");
+  if (!apiKey || !sender) {
+    throw new RequestError("Email verification is not configured. Contact your administrator.");
+  }
+
+  return await requestEmailChange({
+    admin,
+    currentEmail: currentUser.email || "",
+    newEmail: plan.email,
+    sendEmail: async ({
+      recipient,
+      type,
+      actionLink,
+      currentEmail,
+      newEmail,
+    }: {
+      recipient: string;
+      type: string;
+      actionLink: string;
+      currentEmail: string;
+      newEmail: string;
+    }) => {
+      const currentAddressConfirmation = type === "email_change_current";
+      const heading = currentAddressConfirmation
+        ? "Confirm this email change"
+        : "Verify your new email address";
+      const body = currentAddressConfirmation
+        ? `Confirm the request to change your AV Dynamics account email from ${escapeHtml(currentEmail)} to ${escapeHtml(newEmail)}.`
+        : `Verify that you can receive email at ${escapeHtml(newEmail)} to finish changing your AV Dynamics account email.`;
+      let response: Response;
+      try {
+        response = await fetch("https://api.brevo.com/v3/smtp/email", {
+          method: "POST",
+          headers: { "api-key": apiKey, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            sender: { name: "AV Dynamics Meeting", email: sender },
+            to: [{ email: recipient }],
+            subject: heading,
+            htmlContent: `<div style="font-family:Arial,sans-serif;max-width:600px;margin:auto"><h2>${heading}</h2><p>${body}</p><p><a href="${escapeHtml(actionLink)}">Confirm email change</a></p><p>If you did not expect this request, you can ignore this email.</p></div>`,
+          }),
+        });
+      } catch {
+        throw new RequestError("A verification email could not be delivered. The email change remains unconfirmed.", 502);
+      }
+      if (response.status === 429) {
+        throw new RequestError("Verification emails are being rate-limited. Please try again later.", 429);
+      }
+      if (!response.ok) {
+        console.error("Email change verification delivery failed:", response.status);
+        throw new RequestError("A verification email could not be delivered. The email change remains unconfirmed.", 502);
+      }
+      return true;
+    },
+  });
+};
+
 const validateRole = (value: unknown) => {
   if (typeof value !== "string") throw new RequestError("Enter a role.");
   const role = value.trim();
-  if (role.length > 80) throw new RequestError("Role must be 80 characters or fewer.");
-  if (!role) return null;
-  return role.toLowerCase() === "admin" ? "Admin" : role;
+  const allowedRoles = ["Admin", "Manager", "Editor", "User", "Guest"];
+  if (!allowedRoles.includes(role)) throw new RequestError("Choose Admin, Manager, Editor, User, or Guest.");
+  return role;
 };
 
 const isUuid = (value: unknown): value is string =>
   typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+
+const canAssignRole = (isAdmin: boolean, isManager: boolean, role: string) =>
+  isAdmin || role === "User" || (isManager && role === "Guest");
 
 Deno.serve(async (request) => {
   if (request.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
@@ -74,7 +183,7 @@ Deno.serve(async (request) => {
     });
     const { data: callerProfile, error: callerProfileError } = await admin
       .from("profiles")
-      .select("role, status")
+      .select("role, status, email")
       .eq("id", caller.id)
       .maybeSingle();
     if (callerProfileError) throw callerProfileError;
@@ -82,6 +191,9 @@ Deno.serve(async (request) => {
       throw new AuthorizationError("This account is blocked or unavailable.");
     }
     const callerIsAdmin = callerProfile.role === "Admin";
+    const callerIsManager = callerProfile.role === "Manager";
+    const callerIsEditor = callerProfile.role === "Editor";
+    const callerCanManageUsers = callerIsAdmin || callerIsEditor || callerIsManager;
 
     const body: unknown = await request.json();
     if (!body || typeof body !== "object" || Array.isArray(body)) {
@@ -90,13 +202,19 @@ Deno.serve(async (request) => {
     const payload = body as Record<string, unknown>;
 
     if (payload.action === "inviteUser") {
-      if (!callerIsAdmin) throw new AuthorizationError("Only an administrator can invite workspace users.");
+      if (!callerCanManageUsers) throw new AuthorizationError("Only an Admin, Editor, or Manager can invite workspace users.");
       const name = requiredText(payload.name, "Name", 120);
       const email = requiredText(payload.email, "Email", 254).toLowerCase();
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new RequestError("Enter a valid email address.");
-      const role = validateRole(payload.role);
+      const requestedRole = payload.role == null ? "User" : validateRole(payload.role);
+      if (!canAssignRole(callerIsAdmin, callerIsManager, requestedRole)) {
+        throw new AuthorizationError(callerIsManager
+          ? "Managers can assign only User or Guest roles."
+          : "Editors can assign only User roles.");
+      }
+      const role = requestedRole;
       const department = optionalText(payload.department, "Department", 100);
-      const title = optionalText(payload.title, "Job title", 120);
+      const title = optionalText(payload.title, "Designation", 120);
       const phone = optionalText(payload.phone, "Phone", 40);
 
       const { data, error } = await admin.auth.admin.inviteUserByEmail(email, {
@@ -119,17 +237,22 @@ Deno.serve(async (request) => {
     }
 
     if (payload.action === "createUser") {
-      if (!callerIsAdmin) throw new AuthorizationError("Only an administrator can create workspace users.");
+      if (!callerCanManageUsers) throw new AuthorizationError("Only an Admin, Editor, or Manager can create workspace users.");
       const name = requiredText(payload.name, "Name", 120);
       const email = requiredText(payload.email, "Email", 254).toLowerCase();
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new RequestError("Enter a valid email address.");
       if (typeof payload.password !== "string" || payload.password.length === 0) {
         throw new RequestError("A password is required.");
       }
-      const role = validateRole(payload.role);
-      if (!role) throw new RequestError("A role is required.");
+      const requestedRole = payload.role == null ? "User" : validateRole(payload.role);
+      if (!canAssignRole(callerIsAdmin, callerIsManager, requestedRole)) {
+        throw new AuthorizationError(callerIsManager
+          ? "Managers can assign only User or Guest roles."
+          : "Editors can assign only User roles.");
+      }
+      const role = requestedRole;
       const department = optionalText(payload.department, "Department", 100);
-      const title = optionalText(payload.title, "Job title", 120);
+      const title = optionalText(payload.title, "Designation", 120);
       const phone = optionalText(payload.phone, "Phone", 40);
 
       const { data, error } = await admin.auth.admin.createUser({
@@ -171,14 +294,30 @@ Deno.serve(async (request) => {
     }
 
     if (payload.action === "updateSelf") {
-      const name = requiredText(payload.name, "Name", 120);
-      const role = validateRole(payload.role);
-      if (!callerIsAdmin && role === "Admin") {
-        throw new AuthorizationError("Only an existing administrator can assign Admin access from Profile settings.");
+      if (!callerCanManageUsers) {
+        throw new AuthorizationError("Only an Admin, Editor, or Manager can edit profiles.");
       }
+      const name = requiredText(payload.name, "Name", 120);
+      const email = payload.email === undefined
+        ? undefined
+        : requiredText(payload.email, "Email", 254).toLowerCase();
+      if (email && !isValidEmailAddress(email)) {
+        throw new RequestError("Enter a valid email address.");
+      }
+      if (!callerIsAdmin && payload.role !== undefined) {
+        throw new AuthorizationError(`${callerIsManager ? "Managers" : "Editors"} cannot change user roles.`);
+      }
+      const role = callerIsAdmin && payload.role !== undefined
+        ? validateRole(payload.role)
+        : callerProfile.role;
       const department = optionalText(payload.department, "Department", 100);
-      const title = optionalText(payload.title, "Job title", 120);
+      const title = optionalText(payload.title, "Designation", 120);
       const phone = optionalText(payload.phone, "Phone", 40);
+
+      if (callerProfile.email?.toLowerCase() !== caller.email?.toLowerCase()) {
+        throw new Error("The Auth and profile email addresses could not be synchronized.");
+      }
+      const emailChange = await requestVerifiedEmailChange(admin, caller, email, caller.id);
 
       const { data, error } = await admin
         .from("profiles")
@@ -186,32 +325,86 @@ Deno.serve(async (request) => {
         .eq("id", caller.id)
         .select("id, email, name, role, status, department, title, phone, created_at")
         .single();
-      if (error) throw error;
-      return jsonResponse({ ok: true, profile: data });
+      if (error) {
+        if (error.code === "23505") {
+          throw new EmailChangeError("Another account already uses this email address.", 409);
+        }
+        console.error("Could not update the caller profile:", error);
+        throw new RequestError("The profile could not be updated because of a database error. Please try again.", 500);
+      }
+      if (emailChange && data.email?.toLowerCase() !== caller.email?.toLowerCase()) {
+        throw new Error("The Auth and profile email addresses could not be synchronized.");
+      }
+      return jsonResponse({ ok: true, profile: data, emailChange });
     }
 
     if (payload.action === "updateUser") {
-      if (!callerIsAdmin) throw new AuthorizationError("Only the workspace administrator can edit another account.");
+      if (!callerCanManageUsers) throw new AuthorizationError("Only an Admin, Editor, or Manager can edit profiles.");
       if (!isUuid(payload.userId)) throw new RequestError("Choose a valid user account.");
       const targetId = payload.userId;
       if (targetId === caller.id) throw new RequestError("Use the self-service profile action to edit your own account.");
+      if (!callerIsAdmin && payload.role !== undefined) {
+        throw new AuthorizationError(`${callerIsManager ? "Managers" : "Editors"} cannot change user roles.`);
+      }
 
       const { data: targetProfile, error: targetProfileError } = await admin
         .from("profiles")
-        .select("id, role")
+        .select("id, email, role")
         .eq("id", targetId)
         .maybeSingle();
       if (targetProfileError) throw targetProfileError;
       if (!targetProfile) throw new RequestError("The selected account was not found.");
+      if (!callerIsAdmin && targetProfile.role === "Admin") {
+        const hasOtherChanges = ["name", "role", "department", "title", "phone"]
+          .some((key) => payload[key] !== undefined);
+        if (hasOtherChanges) {
+          throw new AuthorizationError("Only the email address can be updated for Admin profiles.");
+        }
+      }
 
       const { data: targetData, error: targetError } = await admin.auth.admin.getUserById(targetId);
       if (targetError) throw targetError;
       if (!targetData.user) throw new RequestError("The selected account was not found.");
 
+      const email = payload.email === undefined
+        ? undefined
+        : requiredText(payload.email, "Email", 254).toLowerCase();
+      if (email && !isValidEmailAddress(email)) {
+        throw new RequestError("Enter a valid email address.");
+      }
+      const managedEmailPermissionError = getManagedEmailPermissionError(
+        callerIsAdmin,
+        targetData.user.email,
+        email,
+      );
+      if (managedEmailPermissionError) throw new AuthorizationError(managedEmailPermissionError);
+      if (targetProfile.email?.toLowerCase() !== targetData.user.email?.toLowerCase()) {
+        throw new Error("The Auth and profile email addresses could not be synchronized.");
+      }
+      const emailChange = await requestVerifiedEmailChange(admin, targetData.user, email, targetId);
+      if (emailChange && targetData.user.email?.toLowerCase() !== targetProfile.email?.toLowerCase()) {
+        throw new Error("The Auth and profile email addresses could not be synchronized.");
+      }
+
+      if (!callerIsAdmin && targetProfile.role === "Admin") {
+        const { data, error } = await admin
+          .from("profiles")
+          .select("id, email, name, role, status, department, title, phone, created_at")
+          .eq("id", targetId)
+          .single();
+        if (error) {
+          console.error("Could not read the target profile after an update:", error);
+          throw new RequestError("The profile could not be reloaded. Please refresh and try again.", 500);
+        }
+        return jsonResponse({ ok: true, profile: data, emailChange });
+      }
+
       const name = requiredText(payload.name, "Name", 120);
-      const role = validateRole(payload.role);
+      const role = callerIsAdmin && payload.role !== undefined
+        ? validateRole(payload.role)
+        : targetProfile.role;
       const department = optionalText(payload.department, "Department", 100);
-      const title = optionalText(payload.title, "Job title", 120);
+      const title = optionalText(payload.title, "Designation", 120);
       const phone = optionalText(payload.phone, "Phone", 40);
 
       const { data, error } = await admin
@@ -220,12 +413,27 @@ Deno.serve(async (request) => {
         .eq("id", targetId)
         .select("id, email, name, role, status, department, title, phone, created_at")
         .single();
-      if (error) throw error;
-      return jsonResponse({ ok: true, profile: data });
+      if (error) {
+        if (error.code === "23505") {
+          throw new EmailChangeError("Another account already uses this email address.", 409);
+        }
+        console.error("Could not update the target profile:", error);
+        throw new RequestError("The profile could not be updated because of a database error. Please try again.", 500);
+      }
+      if (emailChange && data.email?.toLowerCase() !== targetData.user.email?.toLowerCase()) {
+        throw new Error("The Auth and profile email addresses could not be synchronized.");
+      }
+      return jsonResponse({ ok: true, profile: data, emailChange });
     }
 
     if (payload.action === "blockUser" || payload.action === "unblockUser" || payload.action === "deleteUser") {
-      if (!callerIsAdmin) throw new AuthorizationError("Only the workspace administrator can manage other accounts.");
+      if (!callerIsAdmin && !(callerIsManager && payload.action === "deleteUser")) {
+        throw new AuthorizationError(
+          payload.action === "deleteUser"
+            ? "Only an Admin or Manager can delete other accounts."
+            : "Only the workspace administrator can manage other accounts.",
+        );
+      }
       if (!isUuid(payload.userId)) throw new RequestError("Choose a valid user account.");
       const targetId = payload.userId;
       if (targetId === caller.id) throw new RequestError("You cannot block or delete your own account here.");
@@ -237,6 +445,9 @@ Deno.serve(async (request) => {
         .maybeSingle();
       if (targetProfileError) throw targetProfileError;
       if (!targetProfile) throw new RequestError("The selected account was not found.");
+      if (callerIsManager && targetProfile.role === "Admin") {
+        throw new AuthorizationError("Managers cannot delete Admin accounts.");
+      }
       const { data: targetData, error: targetError } = await admin.auth.admin.getUserById(targetId);
       if (targetError) throw targetError;
       if (!targetData.user) throw new RequestError("The selected account was not found.");
@@ -246,7 +457,7 @@ Deno.serve(async (request) => {
         if (wasAdmin) {
           const { error } = await admin
             .from("profiles")
-            .update({ role: null, updated_at: new Date().toISOString() })
+            .update({ role: "User", updated_at: new Date().toISOString() })
             .eq("id", targetId);
           if (error) throw error;
         }
@@ -290,11 +501,12 @@ Deno.serve(async (request) => {
     }
 
     if (payload.action === "deleteSelf") {
+      if (!callerIsAdmin) throw new AuthorizationError("Only an Admin can delete user accounts.");
       const wasAdmin = callerProfile.role === "Admin";
       if (wasAdmin) {
         const { error } = await admin
           .from("profiles")
-          .update({ role: null, updated_at: new Date().toISOString() })
+          .update({ role: "User", updated_at: new Date().toISOString() })
           .eq("id", caller.id);
         if (error) throw error;
       }
@@ -322,8 +534,10 @@ Deno.serve(async (request) => {
   } catch (error) {
     console.error("Account operation failed:", error);
     return jsonResponse(
-      { error: error instanceof Error ? error.message : "The account operation failed." },
-      error instanceof AuthorizationError ? 403 : error instanceof RequestError ? 400 : 500,
+      { error: getErrorMessage(error) },
+      error instanceof AuthorizationError ? 403
+        : error instanceof RequestError ? error.status
+          : error instanceof EmailChangeError ? error.status : 500,
     );
   }
 });

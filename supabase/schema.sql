@@ -1,8 +1,11 @@
+-- Baseline schema only. Apply all forward migrations, including
+-- 20261208065000_role_based_access_control.sql, before deploying the app.
 create table if not exists public.profiles (
   id text primary key,
   email text not null unique,
   name text not null,
-  role text,
+  role text not null default 'User'
+    check (role in ('Admin', 'Manager', 'Editor', 'User', 'Guest')),
   status text not null default 'Activated',
   department text,
   title text,
@@ -441,13 +444,11 @@ begin
     nullif(btrim(new.raw_user_meta_data ->> 'full_name'), ''),
     split_part(new.email, '@', 1)
   );
-  signup_role := nullif(btrim(new.raw_user_meta_data ->> 'role'), '');
-  if length(signup_role) > 80 then
-    raise exception 'Role must be 80 characters or fewer.';
-  end if;
-  if lower(signup_role) = 'admin' then
-    signup_role := 'Admin';
-  end if;
+  signup_role := case lower(coalesce(new.raw_user_meta_data ->> 'role', ''))
+    when 'user' then 'User'
+    when 'guest' then 'Guest'
+    else 'User'
+  end;
   insert into public.profiles (
     id, email, name, role, status, department, title, created_at, updated_at
   )
@@ -503,7 +504,7 @@ select
     nullif(btrim(account.raw_user_meta_data ->> 'full_name'), ''),
     split_part(account.email, '@', 1)
   ),
-  null,
+  'User',
   'Activated',
   nullif(btrim(account.raw_user_meta_data ->> 'department'), ''),
   nullif(btrim(account.raw_user_meta_data ->> 'title'), ''),
@@ -547,65 +548,51 @@ language plpgsql
 set search_path = ''
 as $$
 declare
-  admin_count integer;
+  active_admin_count integer;
 begin
   perform pg_advisory_xact_lock(1802968161, 1);
 
-  if tg_op = 'INSERT' then
-    if new.role = 'Admin' then
-      if new.status = 'Inactive' then
-        raise exception 'An inactive account cannot be assigned Admin access.';
-      end if;
-      select count(*) into admin_count
-      from public.profiles
-      where role = 'Admin';
-      if admin_count >= 3 then
-        new.role := null;
-      end if;
-    end if;
-    return new;
+  if tg_op in ('INSERT', 'UPDATE')
+    and new.role = 'Admin'
+    and new.status = 'Inactive' then
+    raise exception 'An inactive account cannot be assigned Admin access.';
   end if;
 
-  if tg_op = 'UPDATE' then
-    if old.role is distinct from 'Admin' and new.role = 'Admin' then
-      if new.status = 'Inactive' then
-        raise exception 'An inactive account cannot be assigned Admin access.';
-      end if;
-      select count(*) into admin_count
-      from public.profiles
-      where role = 'Admin';
-      if admin_count >= 3 then
-        raise exception 'A maximum of three workspace administrators is allowed.';
-      end if;
-    end if;
-
-    if old.role = 'Admin'
-      and old.status = 'Activated'
-      and (new.role is distinct from 'Admin' or new.status <> 'Activated') then
-      select count(*) into admin_count
-      from public.profiles
-      where role = 'Admin'
-        and status = 'Activated'
-        and id <> old.id;
-      if admin_count = 0 then
-        raise exception 'At least one active workspace administrator must remain.';
-      end if;
+  if tg_op = 'UPDATE'
+    and old.role = 'Admin'
+    and old.status = 'Activated'
+    and (new.role is distinct from 'Admin' or new.status <> 'Activated') then
+    select count(*) into active_admin_count
+    from public.profiles
+    where role = 'Admin'
+      and status = 'Activated'
+      and id <> old.id;
+    if active_admin_count = 0 then
+      raise exception 'At least one active workspace administrator must remain.';
     end if;
     return new;
   end if;
 
   if tg_op = 'DELETE' then
     if old.role = 'Admin' and old.status = 'Activated' then
-      select count(*) into admin_count
+      select count(*) into active_admin_count
       from public.profiles
       where role = 'Admin'
         and status = 'Activated'
         and id <> old.id;
-      if admin_count = 0 then
+      if active_admin_count = 0 then
         raise exception 'At least one active workspace administrator must remain.';
       end if;
     end if;
     return old;
+  end if;
+
+  if tg_op = 'UPDATE' then
+    return new;
+  end if;
+
+  if tg_op = 'INSERT' then
+    return new;
   end if;
 
   return null;
@@ -661,6 +648,116 @@ create index if not exists shared_meetings_participant_ids_idx
 alter table public.shared_meetings enable row level security;
 revoke all on public.shared_meetings from public, anon, authenticated;
 grant select, insert, update, delete on public.shared_meetings to authenticated;
+
+create or replace function public.get_meeting_people(p_meeting_id text)
+returns table (id text, name text, role text)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  with permitted_meeting as (
+    select meeting.owner_id::text as owner_id, meeting.participant_ids, meeting.data
+    from public.shared_meetings as meeting
+    where meeting.id = p_meeting_id
+      and exists (
+        select 1
+        from public.profiles as requester
+        join auth.users as account
+          on account.id::text = requester.id
+        where requester.id = (select auth.uid())::text
+          and requester.status = 'Activated'
+          and (account.banned_until is null or account.banned_until <= now())
+          and (
+            requester.role in ('Admin', 'Editor')
+            or meeting.owner_id = (select auth.uid())
+            or (select auth.uid())::text = any(meeting.participant_ids)
+            or meeting.data ->> 'createdBy' = (select auth.uid())::text
+            or meeting.data ->> 'responsibleId' = (select auth.uid())::text
+            or exists (
+              select 1
+              from public.meeting_participants as participant
+              where participant.meeting_id = p_meeting_id
+                and participant.user_id::text = (select auth.uid())::text
+            )
+            or exists (
+              select 1
+              from jsonb_array_elements(
+                case
+                  when jsonb_typeof(meeting.data -> 'participants') = 'array'
+                    then meeting.data -> 'participants'
+                  else '[]'::jsonb
+                end
+              ) as participant(data)
+              where participant.data ->> 'userId' = (select auth.uid())::text
+            )
+          )
+      )
+  ),
+  meeting_person_ids as (
+    select meeting.owner_id as person_id
+    from permitted_meeting as meeting
+    union
+    select participant.person_id
+    from permitted_meeting as meeting
+    cross join lateral unnest(meeting.participant_ids) as participant(person_id)
+    union
+    select nullif(meeting.data ->> 'createdBy', '')
+    from permitted_meeting as meeting
+    union
+    select nullif(meeting.data ->> 'responsibleId', '')
+    from permitted_meeting as meeting
+    union
+    select nullif(participant.data ->> 'userId', '')
+    from permitted_meeting as meeting
+    cross join lateral jsonb_array_elements(
+      case
+        when jsonb_typeof(meeting.data -> 'participants') = 'array'
+          then meeting.data -> 'participants'
+        else '[]'::jsonb
+      end
+    ) as participant(data)
+  )
+  select profile.id, profile.name, profile.role
+  from public.profiles as profile
+  join meeting_person_ids as person
+    on person.person_id = profile.id;
+$$;
+
+revoke all on function public.get_meeting_people(text) from public, anon, authenticated;
+grant execute on function public.get_meeting_people(text) to authenticated;
+
+create or replace function public.get_guest_meeting_invitees()
+returns table (id text, name text, role text, department text)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select invitee.id, invitee.name, invitee.role, invitee.department
+  from public.profiles as invitee
+  join auth.users as invitee_account
+    on invitee_account.id::text = invitee.id
+  where invitee.role in ('Admin', 'Editor', 'Guest')
+    and invitee.status = 'Activated'
+    and (invitee_account.banned_until is null or invitee_account.banned_until <= now())
+    and exists (
+      select 1
+      from public.profiles as requester
+      join auth.users as requester_account
+        on requester_account.id::text = requester.id
+      where requester.id = (select auth.uid())::text
+        and requester.role = 'Guest'
+        and requester.status = 'Activated'
+        and (requester_account.banned_until is null or requester_account.banned_until <= now())
+    )
+  order by invitee.name;
+$$;
+
+revoke all on function public.get_guest_meeting_invitees() from public, anon, authenticated;
+grant execute on function public.get_guest_meeting_invitees() to authenticated;
+
+notify pgrst, 'reload schema';
 
 drop policy if exists "Meeting owners and participants can read shared meetings"
   on public.shared_meetings;
@@ -1305,15 +1402,25 @@ begin
     raise exception 'Authentication is required to delete a meeting.';
   end if;
 
+  if not coalesce((select private.can_delete_workspace_records()), false) then
+    raise exception 'This account cannot delete meetings.';
+  end if;
+
   delete from public.shared_meetings
   where id = p_meeting_id
-    and owner_id = (select auth.uid());
+    and (
+      owner_id = (select auth.uid())
+      or (select private.current_workspace_role()) = 'Admin'
+    );
   get diagnostics deleted_shared_meetings = row_count;
 
   delete from public.workspace_records
-  where owner_id = (select auth.uid())
-    and collection = 'meetings'
-    and record_id = p_meeting_id;
+  where collection = 'meetings'
+    and record_id = p_meeting_id
+    and (
+      owner_id = (select auth.uid())
+      or (select private.current_workspace_role()) = 'Admin'
+    );
   get diagnostics deleted_workspace_records = row_count;
 
   if deleted_shared_meetings = 0 and deleted_workspace_records = 0 then
@@ -2135,15 +2242,25 @@ begin
     raise exception 'Authentication is required to delete a meeting.';
   end if;
 
+  if not coalesce((select private.can_delete_workspace_records()), false) then
+    raise exception 'This account cannot delete meetings.';
+  end if;
+
   delete from public.shared_meetings
   where id = p_meeting_id
-    and owner_id = (select auth.uid());
+    and (
+      owner_id = (select auth.uid())
+      or (select private.current_workspace_role()) = 'Admin'
+    );
   get diagnostics deleted_shared_meetings = row_count;
 
   delete from public.workspace_records
-  where owner_id = (select auth.uid())
-    and collection = 'meetings'
-    and record_id = p_meeting_id;
+  where collection = 'meetings'
+    and record_id = p_meeting_id
+    and (
+      owner_id = (select auth.uid())
+      or (select private.current_workspace_role()) = 'Admin'
+    );
   get diagnostics deleted_workspace_records = row_count;
 
   if deleted_shared_meetings = 0 and deleted_workspace_records = 0 then

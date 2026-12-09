@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { CalendarDays, Edit, Eye, MoreHorizontal, Plus, Repeat, Trash2, X, XCircle } from 'lucide-react'
 import PageHeader from '../components/common/PageHeader'
@@ -23,6 +23,8 @@ import { useAuth } from '../context/AuthContext'
 import { MEETING_STATUSES, MEETING_TYPES } from '../data/seedData'
 import { addDays, formatTime, relativeDay, sortBy, todayKey } from '../utils/format'
 import { meetingCompanyName, userName } from '../utils/meetingHelpers'
+import { canDeleteRecords } from '../utils/accessControl'
+import { fetchMeetingPeople } from '../services/supabaseSharedWorkspaceService'
 
 const MEETING_TYPE_LABELS = {
   Virtual: 'Virtual Meeting',
@@ -46,6 +48,7 @@ const Meetings = () => {
   const navigate = useNavigate()
   const { toast } = useToast()
   const { user } = useAuth()
+  const isGuest = user?.role === 'Guest'
   const loading = useLoading(360)
   const [params] = useSearchParams()
 
@@ -53,6 +56,7 @@ const Meetings = () => {
   const [companies] = useStore(() => getData(KEYS.companies, []))
   const [teams] = useStore(() => getData(KEYS.teams, []))
   const [users] = useStore(() => getData(KEYS.users, []))
+  const [meetingPeopleByMeeting, setMeetingPeopleByMeeting] = useState({})
 
   const [search, setSearch] = useState('')
   const [meetingType, setMeetingType] = useState('')
@@ -69,8 +73,13 @@ const Meetings = () => {
   const [rescheduling, setRescheduling] = useState(null)
 
   const companyName = (m) => meetingCompanyName(m, companies) || '—'
-  const personName = (id) => userName(id, users) || '—'
+  const personName = (id, meetingId) =>
+    userName(id, users) ||
+    meetingPeopleByMeeting[String(meetingId)]?.find((person) => String(person.id) === String(id))?.name ||
+    '—'
   const canManageMeeting = (meeting) => {
+    if (isGuest) return false
+    if (['Admin', 'Editor'].includes(user?.role)) return true
     const ownerId = meeting.workspaceOwnerId || meeting.sharedOwnerId
     return ownerId ? ownerId === user?.id : !meeting.workspaceShared
   }
@@ -79,7 +88,7 @@ const Meetings = () => {
     const q = search.trim().toLowerCase()
     const filtered = meetings.filter((m) => {
       const matchesQuery =
-        !q || [m.title, m.ref, companyName(m), MEETING_TYPE_LABELS[m.type] || m.type, personName(m.responsibleId), personName(m.createdBy)].some((v) => String(v).toLowerCase().includes(q))
+        !q || [m.title, m.ref, companyName(m), MEETING_TYPE_LABELS[m.type] || m.type, personName(m.responsibleId, m.id), personName(m.createdBy, m.id)].some((v) => String(v).toLowerCase().includes(q))
       return (
         matchesQuery &&
         (!meetingType || m.type === meetingType) &&
@@ -90,9 +99,42 @@ const Meetings = () => {
       )
     })
     return sortBy(filtered, sort.key, sort.dir)
-  }, [meetings, search, meetingType, range, companyId, status, date, sort, companies, users])
+  }, [meetings, search, meetingType, range, companyId, status, date, sort, companies, users, meetingPeopleByMeeting])
 
   const { page, setPage, totalPages, slice, pageSize, count } = usePagination(rows, 8)
+  const visibleMeetingIdsKey = JSON.stringify(slice.map((meeting) => String(meeting.id)))
+
+  useEffect(() => {
+    if (!isGuest) return undefined
+
+    const visibleMeetingIds = JSON.parse(visibleMeetingIdsKey)
+    const unresolvedMeetingIds = visibleMeetingIds.filter(
+      (meetingId) => !Object.prototype.hasOwnProperty.call(meetingPeopleByMeeting, meetingId)
+    )
+    if (!unresolvedMeetingIds.length) return undefined
+
+    let active = true
+    Promise.all(unresolvedMeetingIds.map(async (meetingId) => {
+      try {
+        return [meetingId, await fetchMeetingPeople(meetingId)]
+      } catch (error) {
+        console.warn('Meeting participant profiles could not be loaded:', error.message)
+        window.dispatchEvent(new CustomEvent('avdynamics:sync-error', { detail: { message: error.message } }))
+        return [meetingId, []]
+      }
+    })).then((entries) => {
+      if (active) {
+        setMeetingPeopleByMeeting((previous) => ({
+          ...previous,
+          ...Object.fromEntries(entries),
+        }))
+      }
+    })
+
+    return () => {
+      active = false
+    }
+  }, [isGuest, visibleMeetingIdsKey, meetingPeopleByMeeting])
 
   const hasFilters = Boolean(search || meetingType || range || companyId || status || date)
   const reset = () => {
@@ -145,8 +187,8 @@ const Meetings = () => {
         </div>
       ),
     },
-    { key: 'responsible', header: 'Responsible', render: (row) => <span className="text-muted">{personName(row.responsibleId)}</span> },
-    { key: 'createdBy', header: 'Created by', render: (row) => <span className="text-muted">{personName(row.createdBy)}</span> },
+    { key: 'responsible', header: 'Responsible', render: (row) => <span className="text-muted">{personName(row.responsibleId, row.id)}</span> },
+    { key: 'createdBy', header: 'Created by', render: (row) => <span className="text-muted">{personName(row.createdBy, row.id)}</span> },
     { key: 'status', header: 'Status', sortable: true, render: (row) => <StatusBadge status={row.status} /> },
     {
       key: 'actions',
@@ -185,9 +227,11 @@ const Meetings = () => {
                     Cancel meeting
                   </DropdownItem>
                   <DropdownDivider />
-                  <DropdownItem icon={Trash2} tone="danger" onClick={() => { close(); setPendingDelete(row) }}>
-                    Delete meeting
-                  </DropdownItem>
+                  {canDeleteRecords(user?.role) && (
+                    <DropdownItem icon={Trash2} tone="danger" onClick={() => { close(); setPendingDelete(row) }}>
+                      Delete meeting
+                    </DropdownItem>
+                  )}
                 </>
               )}
             </div>
@@ -202,11 +246,11 @@ const Meetings = () => {
       <PageHeader
         title="Meetings"
         description="Manage and track all your meetings."
-        actions={
+        actions={(
           <Button icon={Plus} onClick={() => navigate('/meetings/create')}>
             Create meeting
           </Button>
-        }
+        )}
       />
 
       <Card>
@@ -247,13 +291,15 @@ const Meetings = () => {
             >
               Mark completed
             </Button>
-            <Button
-              size="sm"
-              variant="dangerSoft"
-              onClick={() => setPendingBulkDelete(true)}
-            >
-              Delete
-            </Button>
+            {canDeleteRecords(user?.role) && (
+              <Button
+                size="sm"
+                variant="dangerSoft"
+                onClick={() => setPendingBulkDelete(true)}
+              >
+                Delete
+              </Button>
+            )}
             <button type="button" onClick={() => setSelected([])} className="ml-auto text-xs text-muted hover:text-ink">
               Clear selection
             </button>
@@ -264,7 +310,7 @@ const Meetings = () => {
           columns={columns}
           rows={slice}
           loading={loading}
-          selectable
+          selectable={!isGuest}
           selected={selected}
           onSelectChange={(ids) => setSelected(ids.filter((id) => {
             const meeting = meetings.find((entry) => entry.id === id)

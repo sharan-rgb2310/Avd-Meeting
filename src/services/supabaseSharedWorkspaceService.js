@@ -6,71 +6,111 @@ import {
   syncSharedWorkspaceRecords,
 } from './supabaseWorkspaceService'
 import { canUserViewMeeting } from '../utils/meetingAccess'
+import { normalizeRole } from '../utils/accessControl'
 
 const directorySyncs = new Map()
 const meetingSyncs = new Map()
 const teamSyncs = new Map()
 
-const announceSyncError = (error) => {
-  console.warn('Shared workspace could not be refreshed:', error.message)
-  window.dispatchEvent(new CustomEvent('avdynamics:sync-error', { detail: { message: error.message } }))
+const announceSyncError = (error, kind = 'sync') => {
+  const message = error instanceof Error ? error.message : String(error || 'Unknown sync error.')
+  console.warn(
+    kind === 'realtime' ? 'Supabase Realtime subscription failed:' : 'Shared workspace could not be refreshed:',
+    error,
+  )
+  window.dispatchEvent(new CustomEvent('avdynamics:sync-error', {
+    detail: { message, kind },
+  }))
 }
 
-export const syncUserDirectory = async () => {
+export const fetchMeetingPeople = async (meetingId) => {
+  if (!supabase || !meetingId) return []
+  const { data, error } = await supabase.rpc('get_meeting_people', {
+    p_meeting_id: String(meetingId),
+  })
+  if (error) throw error
+  return data || []
+}
+
+export const fetchGuestMeetingInvitees = async () => {
+  if (!supabase) return []
+  const { data, error } = await supabase.rpc('get_guest_meeting_invitees')
+  if (error) throw error
+  return data || []
+}
+
+export const syncUserDirectory = async ({ force = false } = {}) => {
   if (!supabase) return Promise.resolve([])
   const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
   if (sessionError) throw sessionError
   const ownerId = sessionData.session?.user?.id
   if (!ownerId) return Promise.resolve([])
-  if (directorySyncs.has(ownerId)) return directorySyncs.get(ownerId)
+  const ownProfile = getData(KEYS.users, []).find((user) => String(user.id) === String(ownerId))
+  if (normalizeRole(ownProfile?.role) === 'Guest') return ownProfile ? [ownProfile] : []
+  const existingSync = directorySyncs.get(ownerId)
+  if (existingSync) {
+    if (force) existingSync.needsRefresh = true
+    return existingSync.promise
+  }
 
-  const syncing = (async () => {
-    const { data, error } = await supabase
-      .from('user_directory')
-      .select('id, email, name, role, status, department, title, created_at')
-      .order('name', { ascending: true })
-    if (error) throw error
+  const state = { needsRefresh: false, promise: null }
+  state.promise = (async () => {
+    let mergedUsers = []
+    do {
+      state.needsRefresh = false
+      const { data, error } = await supabase
+        .from('user_directory')
+        .select('id, email, name, role, status, department, title, created_at')
+        .order('name', { ascending: true })
+      if (error) throw error
 
-    const existingUsers = withoutLegacyDemoRecords(KEYS.users, getData(KEYS.users, []))
-    const directoryUsers = (data || []).map((profile) => {
-      const existing = existingUsers.find((user) => user.id === profile.id)
-      return {
-        ...existing,
-        id: profile.id,
-        name: profile.name,
-        email: profile.email,
-        role: profile.role ?? null,
-        status: profile.status || 'Activated',
-        authMethod: 'Email',
-        teamId: '',
-        department: profile.department || '',
-        title: profile.title || '',
-        phone: existing?.phone || '',
-        lastSeen: existing?.lastSeen || null,
-        createdAt: profile.created_at,
-        isAuthAccount: true,
-        workspaceShared: true,
+      const existingUsers = withoutLegacyDemoRecords(KEYS.users, getData(KEYS.users, []))
+      const directoryUsers = (data || []).map((profile) => {
+        const existing = existingUsers.find((user) => user.id === profile.id)
+        const pendingEmail = existing?.pendingEmail &&
+          existing.pendingEmail.toLowerCase() !== profile.email.toLowerCase()
+          ? existing.pendingEmail
+          : null
+        return {
+          ...existing,
+          id: profile.id,
+          name: profile.name,
+          email: profile.email,
+          pendingEmail,
+          role: normalizeRole(profile.role),
+          status: profile.status || 'Activated',
+          authMethod: 'Email',
+          teamId: '',
+          department: profile.department || '',
+          title: profile.title || '',
+          phone: existing?.phone || '',
+          lastSeen: existing?.lastSeen || null,
+          createdAt: profile.created_at,
+          isAuthAccount: true,
+          workspaceShared: true,
+        }
+      })
+      const directoryIds = new Set(directoryUsers.map((user) => user.id))
+      const directoryEmails = new Set(directoryUsers.map((user) => user.email.toLowerCase()))
+      const manualUsers = existingUsers.filter((user) =>
+        !(user.isAuthAccount || user.workspaceShared) &&
+        !directoryIds.has(user.id) &&
+        !directoryEmails.has(String(user.email || '').toLowerCase())
+      )
+      mergedUsers = [...directoryUsers, ...manualUsers]
+
+      if (state.needsRefresh) continue
+      if (JSON.stringify(existingUsers) !== JSON.stringify(mergedUsers)) {
+        setData(KEYS.users, mergedUsers)
       }
-    })
-    const directoryIds = new Set(directoryUsers.map((user) => user.id))
-    const directoryEmails = new Set(directoryUsers.map((user) => user.email.toLowerCase()))
-    const manualUsers = existingUsers.filter((user) =>
-      !(user.isAuthAccount || user.workspaceShared) &&
-      !directoryIds.has(user.id) &&
-      !directoryEmails.has(String(user.email || '').toLowerCase())
-    )
-    const mergedUsers = [...directoryUsers, ...manualUsers]
-
-    if (JSON.stringify(existingUsers) !== JSON.stringify(mergedUsers)) {
-      setData(KEYS.users, mergedUsers)
-    }
+    } while (state.needsRefresh)
     return mergedUsers
   })().finally(() => {
-    directorySyncs.delete(ownerId)
+    if (directorySyncs.get(ownerId) === state) directorySyncs.delete(ownerId)
   })
 
-  directorySyncs.set(ownerId, syncing)
-  return syncing
+  directorySyncs.set(ownerId, state)
+  return state.promise
 }
 
 export const syncSharedTeams = (authUser) => {
@@ -127,8 +167,10 @@ export const syncSharedMeetings = (authUser) => {
           .filter((meeting) => meeting.workspaceOwnerId)
           .map((meeting) => [String(meeting.id), meeting])
       )
+      const userRole = normalizeRole(getData(KEYS.users, []).find((user) => String(user.id) === String(authUser.id))?.role)
+      const hasFullAccess = ['Admin', 'Editor'].includes(userRole)
       remoteMeetings = (data || []).filter((row) =>
-        canUserViewMeeting({ ...row.data, owner_id: row.owner_id, participant_ids: row.participant_ids }, authUser.id)
+        (hasFullAccess || canUserViewMeeting({ ...row.data, owner_id: row.owner_id, participant_ids: row.participant_ids }, authUser.id))
         && !isMeetingPendingDeletion(authUser.id, row.id)
       ).map((row) => {
         const operationalMeeting = operationalMeetings.get(String(row.id))
@@ -136,6 +178,7 @@ export const syncSharedMeetings = (authUser) => {
           ...row.data,
           ...operationalMeeting,
           id: row.id,
+          companyName: row.data.companyName || operationalMeeting?.companyName || '',
           participants: operationalMeeting?.participants || row.data.participants || [],
           workspaceShared: true,
           sharedOwnerId: row.owner_id,
@@ -150,7 +193,7 @@ export const syncSharedMeetings = (authUser) => {
       if (workspaceRowsError) throw workspaceRowsError
       const workspaceMeetingIds = new Set((workspaceRows || []).map((row) => String(row.record_id)))
       const localMeetings = getData(KEYS.meetings, []).filter((meeting) =>
-        canUserViewMeeting(meeting, authUser.id) &&
+        (hasFullAccess || canUserViewMeeting(meeting, authUser.id)) &&
         !remoteIds.has(String(meeting.id)) &&
         !isMeetingPendingDeletion(authUser.id, meeting.id) &&
         (workspaceMeetingIds.has(String(meeting.id)) || !previouslyRemoteIds.has(String(meeting.id)))
@@ -177,37 +220,84 @@ export const subscribeToSharedWorkspace = (authUser) => {
   const refresh = (sync) => {
     sync().catch(announceSyncError)
   }
-  const channel = supabase
-    .channel(`avdynamics-shared-workspace-${authUser.id}`)
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () => {
-      refresh(syncUserDirectory)
-    })
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'shared_meetings' }, () => {
-      refresh(() => syncSharedMeetings(authUser))
-    })
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'shared_teams' }, () => {
-      refresh(() => syncSharedTeams(authUser))
-    })
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'workspace_records' }, (payload) => {
-      const collection = payload.new?.collection || payload.old?.collection
-      if (['companies', 'meetings', 'actionItems', 'documents', 'activity'].includes(collection)) {
-        refresh(() => syncSharedWorkspaceRecords(authUser))
-      }
-    })
-    .subscribe((status, error) => {
-      if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-        announceSyncError(error || new Error(`Realtime subscription failed: ${status}`))
-      }
-    })
-  const refreshInterval = window.setInterval(() => {
+  const refreshWorkspace = () => {
     refresh(syncUserDirectory)
     refresh(() => syncSharedMeetings(authUser))
     refresh(() => syncSharedTeams(authUser))
     refresh(() => syncSharedWorkspaceRecords(authUser))
+  }
+  let active = true
+  let channel = null
+  let retryTimer = null
+  let retryAttempt = 0
+  let reconnectIssueReported = false
+
+  const connect = () => {
+    if (!active) return
+
+    const nextChannel = supabase
+      .channel(`avdynamics-shared-workspace-${authUser.id}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () => {
+        refresh(syncUserDirectory)
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'shared_meetings' }, () => {
+        refresh(() => syncSharedMeetings(authUser))
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'shared_teams' }, () => {
+        refresh(() => syncSharedTeams(authUser))
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'workspace_records' }, (payload) => {
+        const collection = payload.new?.collection || payload.old?.collection
+        if (['companies', 'meetings', 'actionItems', 'documents', 'activity'].includes(collection)) {
+          refresh(() => syncSharedWorkspaceRecords(authUser))
+        }
+      })
+      .subscribe((status, error) => {
+        if (!active || channel !== nextChannel) return
+        if (status === 'SUBSCRIBED') {
+          retryAttempt = 0
+          if (retryTimer !== null) {
+            window.clearTimeout(retryTimer)
+            retryTimer = null
+          }
+          if (reconnectIssueReported) {
+            reconnectIssueReported = false
+            refreshWorkspace()
+            window.dispatchEvent(new CustomEvent('avdynamics:sync-restored', {
+              detail: { kind: 'realtime' },
+            }))
+          }
+          return
+        }
+        if (status !== 'CHANNEL_ERROR' && status !== 'TIMED_OUT' && status !== 'CLOSED') return
+
+        if (!reconnectIssueReported) {
+          announceSyncError(error || new Error(`Realtime subscription failed: ${status}`), 'realtime')
+          reconnectIssueReported = true
+        }
+
+        channel = null
+        supabase.removeChannel(nextChannel)
+        const delay = Math.min(1_000 * (2 ** retryAttempt), 30_000)
+        retryAttempt = Math.min(retryAttempt + 1, 5)
+        retryTimer = window.setTimeout(() => {
+          retryTimer = null
+          connect()
+        }, delay)
+      })
+
+    channel = nextChannel
+  }
+
+  connect()
+  const refreshInterval = window.setInterval(() => {
+    refreshWorkspace()
   }, 60_000)
 
   return () => {
+    active = false
     window.clearInterval(refreshInterval)
-    supabase.removeChannel(channel)
+    if (retryTimer !== null) window.clearTimeout(retryTimer)
+    if (channel) supabase.removeChannel(channel)
   }
 }

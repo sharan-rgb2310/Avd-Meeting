@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import {
   Building2, CalendarDays, CheckSquare, Clock, Edit, FileText, Link as LinkIcon, ListChecks, MapPin, MessageSquare,
@@ -35,6 +35,8 @@ import { useAuth } from '../context/AuthContext'
 import { MEETING_STATUSES } from '../data/seedData'
 import { fileSize, formatDate, formatTime, relativeDay } from '../utils/format'
 import { meetingCompanyName } from '../utils/meetingHelpers'
+import { canDeleteRecords } from '../utils/accessControl'
+import { fetchMeetingPeople } from '../services/supabaseSharedWorkspaceService'
 
 const meetingTypeLabels = {
   Virtual: 'Virtual Meeting',
@@ -70,6 +72,7 @@ const MeetingDetails = () => {
   const navigate = useNavigate()
   const { toast } = useToast()
   const { user } = useAuth()
+  const isGuest = user?.role === 'Guest'
   const loading = useLoading(340)
 
   const [meeting] = useStore(() => getData(KEYS.meetings, []).find((m) => m.id === id) || null, [id])
@@ -77,6 +80,9 @@ const MeetingDetails = () => {
   const [users] = useStore(() => getData(KEYS.users, []))
   const [localActionItems] = useStore(() => getData(KEYS.actionItems, []).filter((a) => a.meetingId === id), [id])
   const [documents] = useStore(() => getData(KEYS.documents, []).filter((d) => d.meetingId === id), [id])
+  const [meetingPeople, setMeetingPeople] = useState([])
+  const [meetingPeopleLoading, setMeetingPeopleLoading] = useState(false)
+  const [meetingPeopleError, setMeetingPeopleError] = useState(false)
 
   const [tab, setTab] = useState('meeting')
   const [deleteOpen, setDeleteOpen] = useState(false)
@@ -87,13 +93,55 @@ const MeetingDetails = () => {
   const [uploadOpen, setUploadOpen] = useState(false)
   const [pendingAction, setPendingAction] = useState(null)
 
-  const creator = users.find((u) => u.id === meeting?.createdBy)
-  const responsible = users.find((u) => u.id === meeting?.responsibleId)
-  const userById = useMemo(() => Object.fromEntries(users.map((u) => [u.id, u])), [users])
+  const meetingPeopleKey = useMemo(() => JSON.stringify({
+    createdBy: meeting?.createdBy || '',
+    responsibleId: meeting?.responsibleId || '',
+    participantIds: (meeting?.participants || [])
+      .map((participant) => String(participant.userId || ''))
+      .sort(),
+  }), [meeting?.createdBy, meeting?.participants, meeting?.responsibleId])
+
+  useEffect(() => {
+    if (!meeting?.id) return undefined
+
+    let active = true
+    setMeetingPeople([])
+    setMeetingPeopleLoading(true)
+    setMeetingPeopleError(false)
+    fetchMeetingPeople(meeting.id)
+      .then((people) => {
+        if (active) setMeetingPeople(people)
+      })
+      .catch((error) => {
+        console.warn('Meeting participant profiles could not be loaded:', error.message)
+        window.dispatchEvent(new CustomEvent('avdynamics:sync-error', { detail: { message: error.message } }))
+        if (active) setMeetingPeopleError(true)
+      })
+      .finally(() => {
+        if (active) setMeetingPeopleLoading(false)
+      })
+
+    return () => {
+      active = false
+    }
+  }, [meeting?.id, meetingPeopleKey])
+
+  const userById = useMemo(() => Object.fromEntries(
+    [...users, ...meetingPeople].map((person) => [String(person.id), person])
+  ), [users, meetingPeople])
+  const creatorId = meeting?.createdBy || meeting?.sharedOwnerId || meeting?.workspaceOwnerId
+  const creator = userById[String(creatorId || '')]
+  const responsible = userById[String(meeting?.responsibleId || '')]
+  const unavailablePersonLabel = meetingPeopleLoading
+    ? 'Loading…'
+    : meetingPeopleError
+      ? 'Name unavailable'
+      : 'Removed user'
   const meetingOwnerId = meeting?.workspaceOwnerId || meeting?.sharedOwnerId
-  const canManageMeeting = meetingOwnerId
-    ? meetingOwnerId === user?.id
-    : !meeting?.workspaceShared
+  const canManageMeeting = !isGuest && (
+    ['Admin', 'Editor'].includes(user?.role) ||
+    (meetingOwnerId ? meetingOwnerId === user?.id : !meeting?.workspaceShared)
+  )
   const actionItems = localActionItems
 
   if (loading) return <LoadingSkeleton rows={7} />
@@ -142,9 +190,11 @@ const MeetingDetails = () => {
             <Button icon={Edit} onClick={() => navigate(`/meetings/${meeting.id}/edit`)}>
               Edit meeting
             </Button>
-            <Button variant="dangerSoft" icon={Trash2} onClick={() => setDeleteOpen(true)}>
-              Delete
-            </Button>
+            {canDeleteRecords(user?.role) && (
+              <Button variant="dangerSoft" icon={Trash2} onClick={() => setDeleteOpen(true)}>
+                Delete
+              </Button>
+            )}
           </>
         ) : null}
       />
@@ -170,11 +220,11 @@ const MeetingDetails = () => {
         tabs={[
           { value: 'meeting', label: 'Meeting', icon: ListChecks },
           { value: 'actions', label: 'Action items', icon: CheckSquare, count: actionItems.length },
-          ...(canManageMeeting ? [{ value: 'documents', label: 'Documents', icon: FileText, count: documents.length }] : []),
+          { value: 'documents', label: 'Documents', icon: FileText, count: documents.length },
         ]}
       />
 
-      {!canManageMeeting && (
+      {!canManageMeeting && !isGuest && (
         <p className="rounded-lg border border-line bg-white px-4 py-3 text-sm text-muted">
           You are a participant. Meeting details are read-only; only the organizer can make changes.
         </p>
@@ -205,16 +255,23 @@ const MeetingDetails = () => {
                 </Field>
               )}
               <Field icon={UserCheck} label="Responsible">
-                {responsible?.name || 'Not assigned'}
+                {responsible
+                  ? responsible.name || 'Name not set'
+                  : meeting?.responsibleId
+                    ? unavailablePersonLabel
+                    : 'Not assigned'}
               </Field>
               <Field icon={Users2} label="Created by">
-                {creator?.name || 'Unknown'}
+                {creator
+                  ? creator.name || 'Name not set'
+                  : meetingPeopleLoading
+                    ? 'Loading…'
+                    : meetingPeopleError
+                      ? 'Name unavailable'
+                      : 'Unknown'}
               </Field>
               <Field icon={ListChecks} label="Action items">
                 {meeting.actionItemsText || 'No action items recorded.'}
-              </Field>
-              <Field icon={StickyNote} label="Remarks">
-                {meeting.remarks || 'No remarks.'}
               </Field>
               <Field
                 icon={ListChecks}
@@ -241,6 +298,9 @@ const MeetingDetails = () => {
                   {meeting.rescheduleReason}
                 </Field>
               )}
+              <Field icon={StickyNote} label="Remarks">
+                {meeting.remarks || 'No remarks.'}
+              </Field>
             </div>
           </Card>
 
@@ -265,13 +325,17 @@ const MeetingDetails = () => {
             ) : (
               <ul className="divide-y divide-line">
                 {participants.map((p) => {
-                  const person = userById[p.userId]
+                  const person = userById[String(p.userId)]
                   return (
                     <li key={p.userId} className="flex items-center gap-3 px-5 py-3">
-                      <Avatar name={person?.name || 'Unknown'} size="md" />
+                      <Avatar name={person?.name || (person ? 'Name not set' : unavailablePersonLabel)} size="md" />
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-[13px] font-medium text-ink">{person?.name || 'Removed user'}</p>
-                        <p className="truncate text-xs text-muted">{p.type}</p>
+                        <p className="truncate text-[13px] font-medium text-ink">
+                          {person ? person.name || 'Name not set' : unavailablePersonLabel}
+                        </p>
+                        <p className="truncate text-xs text-muted">
+                          {p.type || (String(p.userId) === String(meeting.createdBy) ? 'Organizer' : 'Team Member')}
+                        </p>
                       </div>
                       {canManageMeeting && (
                         <button
@@ -323,10 +387,13 @@ const MeetingDetails = () => {
                   <div className="min-w-[180px] flex-1">
                     <p className="text-[13px] font-medium text-ink">{a.title}</p>
                     <p className="text-xs text-muted">Due {relativeDay(a.dueDate)} · {userById[a.assigneeId]?.name || 'Unassigned'}</p>
+                    {(a.remarks ?? a.description) && (
+                      <p className="mt-1 text-xs text-muted">{a.remarks ?? a.description}</p>
+                    )}
                   </div>
                   <PriorityBadge priority={a.priority} />
                   <StatusBadge status={a.status} kind="generic" />
-                  {canManageMeeting && (
+                  {canManageMeeting && canDeleteRecords(user?.role) && (
                     <button
                       type="button"
                       onClick={() => setPendingAction(a)}
@@ -349,13 +416,21 @@ const MeetingDetails = () => {
             title="Documents"
             description="Files shared for this meeting"
             action={
-              <Button size="sm" icon={Plus} onClick={() => setUploadOpen(true)}>
-                Upload document
-              </Button>
+              canManageMeeting ? (
+                <Button size="sm" icon={Plus} onClick={() => setUploadOpen(true)}>
+                  Upload document
+                </Button>
+              ) : null
             }
           />
           {documents.length === 0 ? (
-            <EmptyState icon={FileText} title="No documents" description="Attach the deck, notes or contract discussed in this meeting." actionLabel="Upload document" onAction={() => setUploadOpen(true)} />
+            <EmptyState
+              icon={FileText}
+              title="No documents"
+              description="Attach the deck, notes or contract discussed in this meeting."
+              actionLabel={canManageMeeting ? 'Upload document' : undefined}
+              onAction={canManageMeeting ? () => setUploadOpen(true) : undefined}
+            />
           ) : (
             <ul className="divide-y divide-line">
               {documents.map((d) => (
@@ -363,7 +438,7 @@ const MeetingDetails = () => {
                   <Badge tone="blue">{d.type}</Badge>
                   <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{d.name}</span>
                   <span className="hidden text-xs text-muted sm:block">{fileSize(d.size)}</span>
-                  <button
+                  {canManageMeeting && canDeleteRecords(user?.role) && <button
                     type="button"
                     onClick={() => {
                       removeDocument(d.id)
@@ -373,7 +448,7 @@ const MeetingDetails = () => {
                     className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-red-50 hover:text-danger"
                   >
                     <Trash2 size={14} />
-                  </button>
+                  </button>}
                 </li>
               ))}
             </ul>
@@ -401,10 +476,16 @@ const MeetingDetails = () => {
         onClose={() => setParticipantOpen(false)}
         users={users}
         existingIds={participants.map((p) => p.userId)}
-        onSubmit={(ids, type) => {
+        onSubmit={async (ids, type) => {
+          const previousMeetings = getData(KEYS.meetings, [])
           ids.forEach((uid2) => addParticipant(meeting.id, uid2, type))
-          toast(`${ids.length} participant${ids.length === 1 ? '' : 's'} added.`)
-          setParticipantOpen(false)
+          try {
+            await persistFormSubmission(KEYS.meetings, previousMeetings)
+            toast(`${ids.length} participant${ids.length === 1 ? '' : 's'} added.`)
+            setParticipantOpen(false)
+          } catch (error) {
+            toast(error.message || 'Participants could not be saved.', 'warning')
+          }
         }}
       />
 

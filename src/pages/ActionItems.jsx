@@ -19,7 +19,7 @@ import { useToast } from '../context/ToastContext'
 import { useAuth } from '../context/AuthContext'
 import { PRIORITIES } from '../data/seedData'
 import { getMeetingParticipantIds } from '../utils/meetingAccess'
-import { canViewActionItem } from '../utils/accessControl'
+import { canDeleteRecords, canViewActionItem } from '../utils/accessControl'
 
 const ActionItems = () => {
   const { toast } = useToast()
@@ -45,8 +45,8 @@ const ActionItems = () => {
     const q = search.trim().toLowerCase()
     return items.filter((i) => {
       const meeting = meetings.find((itemMeeting) => String(itemMeeting.id) === String(i.meetingId))
-      const matchesAccess = canViewActionItem(i, meeting, user?.id)
-      const matchesQuery = !q || [i.title, i.description].some((v) => String(v || '').toLowerCase().includes(q))
+      const matchesAccess = ['Admin', 'Editor'].includes(user?.role) || canViewActionItem(i, meeting, user?.id)
+      const matchesQuery = !q || [i.title, i.remarks, i.description].some((v) => String(v || '').toLowerCase().includes(q))
       return (
         matchesAccess &&
         matchesQuery &&
@@ -55,7 +55,7 @@ const ActionItems = () => {
         (!priority || i.priority === priority)
       )
     })
-  }, [items, meetings, search, meetingId, assigneeId, priority, user?.id])
+  }, [items, meetings, search, meetingId, assigneeId, priority, user?.id, user?.role])
 
   const hasFilters = Boolean(search || meetingId || assigneeId || priority)
   const reset = () => {
@@ -124,7 +124,7 @@ const ActionItems = () => {
           currentUserId={user?.id}
           onCreate={() => { setEditing(null); setFormOpen(true) }}
           onEdit={(item) => { setEditing(item); setFormOpen(true) }}
-          onDelete={(item) => setPendingDelete(item)}
+          onDelete={canDeleteRecords(user?.role) ? (item) => setPendingDelete(item) : undefined}
           onAssign={(item) => { setAssigning(item); setAssignTo(item.assigneeId) }}
           onMove={(item, status) => {
             moveActionItem(item.id, status, user?.name)

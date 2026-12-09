@@ -15,6 +15,14 @@ export const RoleRoute = ({ allowedRoles, children }) => {
   return children
 }
 
+export const ModuleRoute = ({ module, children }) => {
+  const { user } = useAuth()
+  if (user?.role === 'Guest' && !['dashboard', 'meetings'].includes(module)) {
+    return <Navigate to="/dashboard" replace />
+  }
+  return children
+}
+
 export const PublicOnlyRoute = ({ children }) => {
   const { isAuthenticated, ready } = useAuth()
   if (!ready) return null

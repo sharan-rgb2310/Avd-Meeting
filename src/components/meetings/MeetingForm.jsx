@@ -23,7 +23,7 @@ export const emptyMeeting = () => ({
 })
 
 const MeetingForm = ({
-  initialValues, companies, users, userId, draftScope, onSubmit, onSaveDraft, onSuccess,
+  initialValues, companies, users, participantUsers, userId, draftScope, onSubmit, onSaveDraft, onSuccess,
   onReschedule, submitLabel = 'Create meeting', title, description,
 }) => {
   const navigate = useNavigate()
@@ -56,8 +56,8 @@ const MeetingForm = ({
   }
 
   const participantOptions = useMemo(
-    () => users.map((u) => ({ value: u.id, label: u.name, description: `${u.role} · ${u.department || 'No department'}` })),
-    [users]
+    () => (participantUsers || users).map((u) => ({ value: u.id, label: u.name, description: `${u.role} · ${u.department || 'No department'}` })),
+    [participantUsers, users]
   )
 
   const validate = () => {

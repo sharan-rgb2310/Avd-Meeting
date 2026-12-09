@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import PageHeader from '../components/common/PageHeader'
 import MeetingForm, { emptyMeeting } from '../components/meetings/MeetingForm'
@@ -12,6 +12,8 @@ import useLoading from '../hooks/useLoading'
 import { useToast } from '../context/ToastContext'
 import { useAuth } from '../context/AuthContext'
 import { formatDate, formatTime } from '../utils/format'
+import { fetchGuestMeetingInvitees } from '../services/supabaseSharedWorkspaceService'
+import { normalizeRole } from '../utils/accessControl'
 
 export const toParticipants = (ids, organizerId) =>
   ids.map((id, i) => ({ userId: id, type: id === organizerId || (!organizerId && i === 0) ? 'Organizer' : 'Team Member' }))
@@ -26,6 +28,34 @@ const CreateMeeting = () => {
   const [companies] = useStore(() => getData(KEYS.companies, []))
   const [teams] = useStore(() => getData(KEYS.teams, []))
   const [users] = useStore(() => getData(KEYS.users, []))
+  const [guestInvitees, setGuestInvitees] = useState([])
+
+  useEffect(() => {
+    if (normalizeRole(user?.role) !== 'Guest') return undefined
+
+    let active = true
+    fetchGuestMeetingInvitees()
+      .then((invitees) => {
+        if (active) setGuestInvitees(invitees)
+      })
+      .catch((error) => {
+        console.warn('Guest meeting invitees could not be loaded:', error.message)
+        window.dispatchEvent(new CustomEvent('avdynamics:sync-error', { detail: { message: error.message } }))
+      })
+
+    return () => {
+      active = false
+    }
+  }, [user?.id, user?.role])
+
+  const participantUsers = useMemo(() => {
+    if (normalizeRole(user?.role) !== 'Guest') return users
+
+    const eligibleUsers = [...users, ...guestInvitees]
+      .filter((person) => ['Admin', 'Editor', 'Guest'].includes(normalizeRole(person.role)))
+    return [...new Map(eligibleUsers.map((person) => [String(person.id), person])).values()]
+      .sort((left, right) => left.name.localeCompare(right.name))
+  }, [guestInvitees, user?.role, users])
 
   const initial = useMemo(() => {
     const teamId = params.get('teamId') || ''
@@ -54,6 +84,7 @@ const CreateMeeting = () => {
         companies={companies}
         teams={teams}
         users={users}
+        participantUsers={participantUsers}
         submitLabel="Create meeting"
         onSubmit={async (values, draftId) => {
           const previousMeetings = getData(KEYS.meetings, [])

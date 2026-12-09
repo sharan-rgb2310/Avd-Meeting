@@ -26,10 +26,21 @@ export const ToastProvider = ({ children }) => {
     const onSyncError = (event) => {
       if (Date.now() - lastSyncErrorAt.current < 5000) return
       lastSyncErrorAt.current = Date.now()
-      toast(`Cloud save failed: ${event.detail?.message || 'Please try again.'}`, 'error')
+      if (event.detail?.kind === 'realtime') {
+        toast('Live updates disconnected. Reconnecting…', 'warning')
+        return
+      }
+      toast(`Cloud sync failed: ${event.detail?.message || 'Please try again.'}`, 'error')
+    }
+    const onSyncRestored = (event) => {
+      if (event.detail?.kind === 'realtime') toast('Live updates restored.', 'success')
     }
     window.addEventListener('avdynamics:sync-error', onSyncError)
-    return () => window.removeEventListener('avdynamics:sync-error', onSyncError)
+    window.addEventListener('avdynamics:sync-restored', onSyncRestored)
+    return () => {
+      window.removeEventListener('avdynamics:sync-error', onSyncError)
+      window.removeEventListener('avdynamics:sync-restored', onSyncRestored)
+    }
   }, [toast])
 
   const value = useMemo(() => ({ toast, dismiss }), [toast, dismiss])

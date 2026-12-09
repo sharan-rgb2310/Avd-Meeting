@@ -7,16 +7,19 @@ import { ACTION_STATUSES } from '../../data/seedData'
 import { cx, relativeDay, todayKey } from '../../utils/format'
 
 const COLUMN_STYLES = {
-  'To Do': { header: 'text-brand-700', chip: 'bg-brand-50 text-brand-700', bar: 'bg-brand' },
+  Remarks: { header: 'text-brand-700', chip: 'bg-brand-50 text-brand-700', bar: 'bg-brand' },
   'In Progress': { header: 'text-cyan-700', chip: 'bg-cyan-50 text-cyan-700', bar: 'bg-cyan' },
   Review: { header: 'text-brand-700', chip: 'bg-brand-50 text-brand-700', bar: 'bg-brand' },
   Blocked: { header: 'text-danger', chip: 'bg-red-50 text-danger', bar: 'bg-danger' },
   Done: { header: 'text-emerald-700', chip: 'bg-emerald-50 text-emerald-700', bar: 'bg-success' },
 }
 
+const BOARD_COLUMNS = [...ACTION_STATUSES.filter((status) => status !== 'To Do'), 'Remarks']
+
 const ActionCard = ({ item, meeting, company, assignee, currentUserId, onEdit, onDelete, onMove, onAssign, draggable, onDragStart }) => {
   const overdue = item.status !== 'Done' && item.dueDate < todayKey()
   const canManage = !item.workspaceOwnerId || item.workspaceOwnerId === currentUserId
+  const remarks = item.remarks ?? item.description
   return (
     <article
       draggable={draggable}
@@ -41,17 +44,21 @@ const ActionCard = ({ item, meeting, company, assignee, currentUserId, onEdit, o
                 <DropdownItem icon={UserCheck} onClick={() => { close(); onAssign(item) }}>
                   Reassign
                 </DropdownItem>
-                <DropdownDivider />
-                <DropdownItem icon={Trash2} tone="danger" onClick={() => { close(); onDelete(item) }}>
-                  Delete item
-                </DropdownItem>
+                {onDelete && (
+                  <>
+                    <DropdownDivider />
+                    <DropdownItem icon={Trash2} tone="danger" onClick={() => { close(); onDelete(item) }}>
+                      Delete item
+                    </DropdownItem>
+                  </>
+                )}
               </>
             )}
           </Dropdown>
         )}
       </div>
 
-      {item.description && <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-muted">{item.description}</p>}
+      {remarks && <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-muted">{remarks}</p>}
 
       <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
         <PriorityBadge priority={item.priority} />
@@ -88,29 +95,31 @@ const ActionCard = ({ item, meeting, company, assignee, currentUserId, onEdit, o
 const KanbanBoard = ({ items, meetings, companies, users, currentUserId, onEdit, onDelete, onMove, onAssign, onCreate }) => {
   const byId = (list, id) => list.find((x) => x.id === id)
 
-  const handleDrop = (e, status) => {
+  const handleDrop = (e, column) => {
     e.preventDefault()
     const id = e.dataTransfer.getData('text/plain')
     const item = items.find((i) => i.id === id)
+    const status = column === 'Remarks' ? 'To Do' : column
     if (item && item.status !== status) onMove(item, status)
   }
 
   return (
     <div className="grid grid-flow-col auto-cols-[minmax(272px,1fr)] gap-4 overflow-x-auto pb-2 lg:grid-flow-row lg:auto-cols-auto lg:grid-cols-5 lg:overflow-visible">
-      {ACTION_STATUSES.map((status) => {
+      {BOARD_COLUMNS.map((column) => {
+        const status = column === 'Remarks' ? 'To Do' : column
         const columnItems = items.filter((i) => i.status === status)
-        const style = COLUMN_STYLES[status]
+        const style = COLUMN_STYLES[column]
         return (
           <section
-            key={status}
+            key={column}
             onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => handleDrop(e, status)}
+            onDrop={(e) => handleDrop(e, column)}
             className="flex flex-col rounded-xl border border-line bg-slate-50/60"
-            aria-label={`${status} column`}
+            aria-label={`${column} column`}
           >
             <div className="flex items-center gap-2 border-b border-line px-3.5 py-3">
               <span className={cx('h-2 w-2 rounded-full', style.bar)} aria-hidden="true" />
-              <h2 className={cx('text-[13px] font-semibold', style.header)}>{status}</h2>
+              <h2 className={cx('text-[13px] font-semibold', style.header)}>{column}</h2>
               <span className={cx('rounded-full px-1.5 text-[11px] font-medium', style.chip)}>{columnItems.length}</span>
             </div>
             <div className="flex-1 space-y-2.5 p-3">

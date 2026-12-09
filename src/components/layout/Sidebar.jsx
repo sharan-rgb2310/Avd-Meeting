@@ -6,12 +6,16 @@ import Dropdown, { DropdownDivider, DropdownItem } from '../ui/Dropdown'
 import { NAV_ITEMS } from './navItems'
 import { cx } from '../../utils/format'
 import { useAuth } from '../../context/AuthContext'
+import { canAccessModule } from '../../utils/accessControl'
 
 export const NavList = ({ onNavigate }) => {
   const { user } = useAuth()
-  const visibleItems = NAV_ITEMS.filter(
-    ({ to }) => to !== '/authentication' || ['Admin', 'Manager'].includes(user?.role)
-  )
+  const visibleItems = NAV_ITEMS.filter(({ to }) => {
+    if (to === '/authentication') return user?.role === 'Admin'
+    if (to === '/users') return user?.role !== 'Guest'
+    const module = to.slice(1)
+    return canAccessModule(user?.role, module)
+  })
 
   return (
     <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 py-4" aria-label="Main">
@@ -67,17 +71,21 @@ export const SidebarFooter = ({ onNavigate }) => {
       >
         {({ close }) => (
           <>
-            <DropdownItem
-              icon={UserIcon}
-              onClick={() => {
-                close()
-                onNavigate?.()
-                navigate('/profile')
-              }}
-            >
-              View profile
-            </DropdownItem>
-            <DropdownDivider />
+            {user.role !== 'Guest' && (
+              <>
+                <DropdownItem
+                  icon={UserIcon}
+                  onClick={() => {
+                    close()
+                    onNavigate?.()
+                    navigate('/profile')
+                  }}
+                >
+                  View profile
+                </DropdownItem>
+                <DropdownDivider />
+              </>
+            )}
             <DropdownItem
               icon={LogOut}
               tone="danger"

@@ -21,7 +21,7 @@ import useLoading from '../hooks/useLoading'
 import { useToast } from '../context/ToastContext'
 import { useAuth } from '../context/AuthContext'
 import { formatDate, formatTime, relativeDay } from '../utils/format'
-import { isTeamMember } from '../utils/accessControl'
+import { canDeleteRecords, isTeamMember } from '../utils/accessControl'
 
 const TeamDetails = () => {
   const { id } = useParams()
@@ -41,7 +41,8 @@ const TeamDetails = () => {
   const [deleteOpen, setDeleteOpen] = useState(false)
 
   if (loading) return <LoadingSkeleton rows={6} />
-  if (!team || !isTeamMember(team, user?.id)) {
+  const canManageTeam = ['Admin', 'Editor'].includes(user?.role) || isTeamMember(team, user?.id)
+  if (!team || !canManageTeam) {
     return <ErrorState title="Team not available" description="You can view this team only when you are one of its members." onRetry={() => navigate('/teams')} />
   }
 
@@ -68,12 +69,16 @@ const TeamDetails = () => {
         }
         actions={
           <>
-            <Button variant="secondary" icon={Edit} onClick={() => setEditOpen(true)}>
-              Edit team
-            </Button>
-            <Button variant="dangerSoft" icon={Trash2} onClick={() => setDeleteOpen(true)}>
-              Delete
-            </Button>
+            {canManageTeam && (
+              <Button variant="secondary" icon={Edit} onClick={() => setEditOpen(true)}>
+                Edit team
+              </Button>
+            )}
+            {canManageTeam && canDeleteRecords(user?.role) && (
+              <Button variant="dangerSoft" icon={Trash2} onClick={() => setDeleteOpen(true)}>
+                Delete
+              </Button>
+            )}
           </>
         }
       />

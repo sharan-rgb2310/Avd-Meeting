@@ -32,7 +32,8 @@ import { useToast } from '../context/ToastContext'
 import { KEYS, getData } from '../services/storageService'
 import { updateUser } from '../services/usersService'
 import { changePassword } from '../services/authService'
-import { DEPARTMENTS } from '../data/seedData'
+import { DEPARTMENTS, ROLES } from '../data/seedData'
+import { canEditProfiles, normalizeRole } from '../utils/accessControl'
 
 import { isEmail } from '../utils/validators'
 
@@ -102,9 +103,11 @@ const Profile = () => {
             <Button variant="secondary" icon={KeyRound} onClick={() => setPasswordOpen(true)}>
               Change password
             </Button>
-            <Button icon={Pencil} onClick={() => setEditOpen(true)}>
-              Edit profile
-            </Button>
+            {canEditProfiles(user.role) && (
+              <Button icon={Pencil} onClick={() => setEditOpen(true)}>
+                Edit profile
+              </Button>
+            )}
           </>
         }
       />
@@ -116,7 +119,7 @@ const Profile = () => {
             <h2 className="mt-3 text-base font-semibold text-white">{user.name}</h2>
             <p className="mt-0.5 text-xs text-slate-300">{user.title || user.role}</p>
             <div className="mt-3 flex items-center justify-center gap-2">
-              <Badge tone="cyan">{user.role}</Badge>
+              <Badge tone="cyan">{normalizeRole(user.role)}</Badge>
               <StatusBadge value={user.status} />
             </div>
           </div>
@@ -169,8 +172,8 @@ const Profile = () => {
 
           <Card>
             <CardHeader title="Account" description="How this account is configured in the workspace." />
-            <Field icon={ShieldCheck} label="Role" value={user.role} />
-            <Field icon={Building2} label="Job title" value={user.title} />
+            <Field icon={ShieldCheck} label="Role" value={normalizeRole(user.role)} />
+            <Field icon={Building2} label="Designation" value={user.title} />
             <Field icon={Clock} label="Member since" value={stamp(user.createdAt) || '—'} />
           </Card>
         </div>
@@ -181,9 +184,18 @@ const Profile = () => {
         onClose={() => setEditOpen(false)}
         user={user}
         teams={teams}
-        onSaved={() => {
+        canChangeRole={user.role === 'Admin'}
+        canChangeEmail={canEditProfiles(user.role)}
+        onSaved={(result) => {
           setEditOpen(false)
-          toast('Profile updated successfully.')
+          let message
+          if (result?.emailChange?.status === 'pending_verification') {
+            message = `Email change pending verification for ${result.emailChange.email}. Confirm the links sent to both email addresses.`
+          } else {
+            message = 'Profile updated successfully.'
+          }
+          if (result?.directorySyncError) message += ` The user directory could not be refreshed: ${result.directorySyncError}`
+          toast(message, result?.emailChange || result?.directorySyncError ? 'warning' : 'success')
         }}
       />
 
@@ -200,7 +212,7 @@ const Profile = () => {
   )
 }
 
-const EditProfileModal = ({ open, onClose, user, teams, onSaved }) => {
+const EditProfileModal = ({ open, onClose, user, teams, onSaved, canChangeRole, canChangeEmail }) => {
   const [values, setValues] = useState(user)
   const [errors, setErrors] = useState({})
   const [formError, setFormError] = useState('')
@@ -210,7 +222,7 @@ const EditProfileModal = ({ open, onClose, user, teams, onSaved }) => {
 
   useEffect(() => {
     if (!open) return
-    setValues(user)
+    setValues({ ...user, role: normalizeRole(user.role) })
     setErrors({})
     setFormError('')
   }, [open, user])
@@ -222,22 +234,24 @@ const EditProfileModal = ({ open, onClose, user, teams, onSaved }) => {
     if (!values.name?.trim()) next.name = 'Please enter a name.'
     if (!values.email?.trim()) next.email = 'Please enter an email address.'
     else if (!isEmail(values.email)) next.email = 'Please enter a valid email address.'
-    if (values.role?.trim().length > 80) next.role = 'Role must be 80 characters or fewer.'
+    if (canChangeRole && !ROLES.includes(values.role)) next.role = 'Choose a valid role.'
     setErrors(next)
     setFormError('')
     if (Object.keys(next).length) return
     setSaving(true)
     try {
-      await updateUser(user.id, {
+      const patch = {
         name: values.name.trim(),
         role: values.role?.trim() || '',
-        email: values.email.trim(),
+        ...(canChangeEmail ? { email: values.email.trim() } : {}),
         phone: values.phone,
         title: values.title,
         department: values.department,
         teamId: values.teamId,
-      })
-      onSaved()
+      }
+      if (!canChangeRole) delete patch.role
+      const result = await updateUser(user.id, patch)
+      onSaved(result)
     } catch (error) {
       setFormError(error.message || 'Profile could not be updated.')
     } finally {
@@ -265,16 +279,10 @@ const EditProfileModal = ({ open, onClose, user, teams, onSaved }) => {
         <Input label="Full name" value={values.name || ''} onChange={set('name')} error={errors.name} />
         <Input label="Email address" type="email" value={values.email || ''} onChange={set('email')} error={errors.email} />
         <Input label="Phone" value={values.phone || ''} onChange={set('phone')} />
-        <Input
-          label="Role"
-          value={values.role || ''}
-          onChange={set('role')}
-          placeholder="Enter your role"
-          maxLength={80}
-          error={errors.role}
-          hint="Admin is limited to three accounts and cannot be self-assigned from Profile settings."
-        />
-        <Input label="Job title" value={values.title || ''} onChange={set('title')} />
+        {canChangeRole && (
+          <Select label="Role" options={ROLES} value={values.role || 'User'} onChange={set('role')} error={errors.role} />
+        )}
+        <Input label="Designation" value={values.title || ''} onChange={set('title')} />
         <Select label="Department" options={DEPARTMENTS} placeholder="Select department" value={values.department || ''} onChange={set('department')} />
         <Select
           label="Team"

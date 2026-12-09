@@ -24,6 +24,7 @@ import { useToast } from '../context/ToastContext'
 import { useAuth } from '../context/AuthContext'
 import { COMPANY_STATUSES, INDUSTRIES } from '../data/seedData'
 import { sortBy } from '../utils/format'
+import { canDeleteRecords } from '../utils/accessControl'
 
 const Companies = () => {
   const navigate = useNavigate()
@@ -60,7 +61,7 @@ const Companies = () => {
   const meetingCount = (id) => meetings.filter((m) => m.companyId === id).length
   const openActions = (id) => actionItems.filter((a) => a.companyId === id && a.status !== 'Done').length
   const canManageCompany = (company) =>
-    !company.workspaceOwnerId || company.workspaceOwnerId === user?.id
+    ['Admin', 'Editor'].includes(user?.role) || !company.workspaceOwnerId || company.workspaceOwnerId === user?.id
 
   const save = async (values, draftId) => {
     const previousCompanies = getData(KEYS.companies, [])
@@ -140,10 +141,14 @@ const Companies = () => {
                   <DropdownItem icon={Edit} onClick={() => { close(); setEditing(row); setFormOpen(true) }}>
                     Edit company
                   </DropdownItem>
-                  <DropdownDivider />
-                  <DropdownItem icon={Trash2} tone="danger" onClick={() => { close(); setPendingDelete(row) }}>
-                    Delete company
-                  </DropdownItem>
+                  {canDeleteRecords(user?.role) && (
+                    <>
+                      <DropdownDivider />
+                      <DropdownItem icon={Trash2} tone="danger" onClick={() => { close(); setPendingDelete(row) }}>
+                        Delete company
+                      </DropdownItem>
+                    </>
+                  )}
                 </>
               )}
             </div>

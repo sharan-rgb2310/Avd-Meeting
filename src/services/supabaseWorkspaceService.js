@@ -3,6 +3,7 @@ import { KEYS, getData, setData, withoutRemotePersistence } from './storageServi
 import { defaultSettings } from '../data/seedData'
 import { withoutLegacyDemoRecords, withoutLegacyDemoSettings } from '../data/legacyDemoData'
 import { canUserViewMeeting, canUserViewWorkspaceMeeting } from '../utils/meetingAccess'
+import { normalizeRole } from '../utils/accessControl'
 
 const COLLECTIONS = [
   [KEYS.users, 'users'],
@@ -82,12 +83,13 @@ const valuesToRows = (ownerId, key, value, ownersByRecord = new Map()) => {
   )
 }
 
-const sharedMeetingRows = (ownerId, meetings) =>
+const sharedMeetingRows = (ownerId, meetings, managedMeetingIds = new Set()) =>
   (Array.isArray(meetings) ? meetings : [])
     .filter((meeting) => {
       return meeting?.createdBy === ownerId ||
         meeting?.sharedOwnerId === ownerId ||
-        meeting?.workspaceOwnerId === ownerId
+        meeting?.workspaceOwnerId === ownerId ||
+        managedMeetingIds.has(String(meeting?.id))
     })
     .map((meeting) => {
       const meetingOwnerId = meeting.sharedOwnerId || meeting.workspaceOwnerId || ownerId
@@ -143,8 +145,12 @@ const resolveWorkspaceRecordOwners = async (ownerId, collection, value, previous
 
 const persistCollectionForUser = async (ownerId, key, value, previousValue = null) => {
   const collection = collectionByKey.get(key)
-  if (!supabase || !collection) return
+  if (!supabase || !collection || key === KEYS.users) return
 
+  const currentRole = normalizeRole(
+    getData(KEYS.users, []).find((user) => String(user.id) === String(ownerId))?.role
+  )
+  const canEditCollaboratorMeetings = ['Admin', 'Editor'].includes(currentRole)
   const deletedIds = key === KEYS.meetings ? deletedMeetingIds.get(ownerId) : null
   const persistedValue = deletedIds && Array.isArray(value)
     ? value.filter((meeting) => !deletedIds.has(String(meeting.id)))
@@ -159,8 +165,16 @@ const persistCollectionForUser = async (ownerId, key, value, previousValue = nul
     const previous = previousRows.get(`${row.owner_id}:${row.record_id}`)
     return !previous || stableJson(previous.data) !== stableJson(row.data)
   })
+  const changedCollaboratorMeetingIds = key === KEYS.meetings && canEditCollaboratorMeetings
+    ? new Set(changedRows
+      .filter((row) => row.owner_id !== ownerId)
+      .map((row) => row.record_id))
+    : new Set()
   const ownedRows = changedRows.filter((row) => row.owner_id === ownerId)
-  const collaboratorRows = changedRows.filter((row) => row.owner_id !== ownerId)
+  const collaboratorRows = changedRows.filter((row) =>
+    row.owner_id !== ownerId &&
+    (key !== KEYS.meetings || canEditCollaboratorMeetings)
+  )
   if (ownedRows.length) {
     const { error } = await supabase
       .from('workspace_records')
@@ -185,7 +199,10 @@ const persistCollectionForUser = async (ownerId, key, value, previousValue = nul
 
   const nextKeys = new Set(rows.map((row) => `${row.owner_id}:${row.record_id}`))
   const removedRows = valuesToRows(ownerId, key, previousValue, ownersByRecord)
-    .filter((row) => !nextKeys.has(`${row.owner_id}:${row.record_id}`))
+    .filter((row) =>
+      !nextKeys.has(`${row.owner_id}:${row.record_id}`) &&
+      (key !== KEYS.meetings || row.owner_id === ownerId || canEditCollaboratorMeetings)
+    )
   const removedByOwner = new Map()
   for (const row of removedRows) {
     const ownerRows = removedByOwner.get(row.owner_id) || []
@@ -271,7 +288,7 @@ const persistCollectionForUser = async (ownerId, key, value, previousValue = nul
   if (key === KEYS.meetings || key === KEYS.actionItems) {
     const meetings = key === KEYS.meetings ? persistedValue : getData(KEYS.meetings, [])
     const sharedRows = uniqueBy(
-      sharedMeetingRows(ownerId, meetings),
+      sharedMeetingRows(ownerId, meetings, changedCollaboratorMeetingIds),
       (row) => row.id
     )
     if (sharedRows.length) {
@@ -363,6 +380,9 @@ export const deleteWorkspaceMeeting = async (meetingId) => {
   if (sessionError) throw sessionError
   const ownerId = sessionData.session?.user?.id
   if (!ownerId) throw new Error('Sign in again before deleting this meeting.')
+  const isAdmin = normalizeRole(
+    getData(KEYS.users, []).find((user) => String(user.id) === String(ownerId))?.role
+  ) === 'Admin'
 
   const id = String(meetingId)
   const deleteKey = `${ownerId}:${id}`
@@ -388,23 +408,25 @@ export const deleteWorkspaceMeeting = async (meetingId) => {
         error?.code === 'PGRST202'
         || error?.message?.includes('Could not find the function public.delete_workspace_meeting')
       ) {
+        let meetingDeleteQuery = supabase
+          .from('shared_meetings')
+          .delete()
+          .eq('id', id)
+        let recordDeleteQuery = supabase
+          .from('workspace_records')
+          .delete()
+          .eq('record_id', id)
+          .eq('collection', 'meetings')
+        if (!isAdmin) {
+          meetingDeleteQuery = meetingDeleteQuery.eq('owner_id', ownerId)
+          recordDeleteQuery = recordDeleteQuery.eq('owner_id', ownerId)
+        }
         const [
           { data: deletedMeetings, error: meetingDeleteError },
           { data: deletedRecords, error: recordDeleteError },
         ] = await Promise.all([
-          supabase
-            .from('shared_meetings')
-            .delete()
-            .eq('id', id)
-            .eq('owner_id', ownerId)
-            .select('id'),
-          supabase
-            .from('workspace_records')
-            .delete()
-            .eq('record_id', id)
-            .eq('collection', 'meetings')
-            .eq('owner_id', ownerId)
-            .select('record_id'),
+          meetingDeleteQuery.select('id'),
+          recordDeleteQuery.select('record_id'),
         ])
         if (meetingDeleteError) throw meetingDeleteError
         if (recordDeleteError) throw recordDeleteError
@@ -417,19 +439,23 @@ export const deleteWorkspaceMeeting = async (meetingId) => {
       if (error) throw error
       if (data !== true) throw new Error('Supabase did not confirm that the meeting was deleted.')
 
-      const [{ data: remainingMeetings, error: meetingError }, { data: remainingRecords, error: recordError }] = await Promise.all([
-        supabase
-          .from('shared_meetings')
-          .select('id')
-          .eq('id', id)
-          .eq('owner_id', ownerId),
-        supabase
-          .from('workspace_records')
-          .select('record_id')
-          .eq('record_id', id)
-          .eq('collection', 'meetings')
-          .eq('owner_id', ownerId),
-      ])
+      let remainingMeetingsQuery = supabase
+        .from('shared_meetings')
+        .select('id')
+        .eq('id', id)
+      let remainingRecordsQuery = supabase
+        .from('workspace_records')
+        .select('record_id')
+        .eq('record_id', id)
+        .eq('collection', 'meetings')
+      if (!isAdmin) {
+        remainingMeetingsQuery = remainingMeetingsQuery.eq('owner_id', ownerId)
+        remainingRecordsQuery = remainingRecordsQuery.eq('owner_id', ownerId)
+      }
+      const [
+        { data: remainingMeetings, error: meetingError },
+        { data: remainingRecords, error: recordError },
+      ] = await Promise.all([remainingMeetingsQuery, remainingRecordsQuery])
       if (meetingError) throw meetingError
       if (recordError) throw recordError
       if (remainingMeetings?.length || remainingRecords?.length) {
@@ -456,6 +482,8 @@ export const isMeetingPendingDeletion = (ownerId, meetingId) =>
   deletedMeetingIds.get(ownerId)?.has(String(meetingId)) || false
 
 const refreshSharedWorkspaceRecords = async (authUserId) => {
+  const userRole = normalizeRole(getData(KEYS.users, []).find((user) => String(user.id) === String(authUserId))?.role)
+  const hasFullAccess = ['Admin', 'Editor'].includes(userRole)
   const [{ data, error }, { data: sharedMeetings, error: sharedMeetingsError }] = await Promise.all([
     supabase
       .from('workspace_records')
@@ -469,7 +497,7 @@ const refreshSharedWorkspaceRecords = async (authUserId) => {
 
   const visibleMeetings = new Map(
     (sharedMeetings || [])
-      .filter((meeting) => canUserViewMeeting({
+      .filter((meeting) => hasFullAccess || canUserViewMeeting({
         ...meeting.data,
         owner_id: meeting.owner_id,
         participant_ids: meeting.participant_ids,
@@ -480,14 +508,19 @@ const refreshSharedWorkspaceRecords = async (authUserId) => {
   for (const row of data || []) {
     if (
       row.collection === 'meetings'
+      && !hasFullAccess
       && !canUserViewWorkspaceMeeting(row, authUserId)
       && !visibleMeetings.has(String(row.record_id))
     ) continue
     if (row.collection === 'meetings' && isMeetingPendingDeletion(authUserId, row.record_id)) continue
     const rows = rowsByCollection.get(row.collection) || []
     const key = keyByCollection.get(row.collection)
+    const sharedCompanyName = String(
+      visibleMeetings.get(String(row.record_id))?.data?.companyName || ''
+    ).trim()
     rows.push({
       ...sanitizeRecord(key, row.data),
+      ...(row.collection === 'meetings' && sharedCompanyName ? { companyName: sharedCompanyName } : {}),
       workspaceOwnerId: row.owner_id,
     })
     rowsByCollection.set(row.collection, rows)
@@ -502,7 +535,7 @@ const refreshSharedWorkspaceRecords = async (authUserId) => {
   const liveSharedMeetingIds = new Set((sharedMeetings || []).map((meeting) => String(meeting.id)))
   const sharedMeetingsWithoutWorkspaceRows = getData(KEYS.meetings, []).filter((meeting) =>
     meeting.workspaceShared &&
-    canUserViewMeeting(meeting, authUserId) &&
+    (hasFullAccess || canUserViewMeeting(meeting, authUserId)) &&
     remoteMeetingIds.has(String(meeting.id)) &&
     visibleMeetings.has(String(meeting.id)) &&
     !isMeetingPendingDeletion(authUserId, meeting.id) &&
@@ -582,7 +615,7 @@ const loadWorkspace = async (authUser) => {
   if (!profileRecord || profileRecord.status !== 'Activated') {
     throw new Error('The workspace account is unavailable or blocked.')
   }
-  const isAdmin = profileRecord.role === 'Admin'
+  const isAdminOrEditor = ['Admin', 'Editor'].includes(profileRecord.role)
   const { data: records, error } = await supabase
     .from('workspace_records')
     .select('owner_id, collection, record_id, data')
@@ -592,6 +625,7 @@ const loadWorkspace = async (authUser) => {
   for (const row of records || []) {
     if (
       row.collection === 'meetings'
+      && !['Admin', 'Editor'].includes(profileRecord.role)
       && !canUserViewWorkspaceMeeting(row, authUser.id)
     ) continue
     const current = rowsByCollection.get(row.collection) || []
@@ -608,9 +642,11 @@ const loadWorkspace = async (authUser) => {
       const localValue = getData(key, key === KEYS.settings ? defaultSettings : [])
       values[key] = key === KEYS.teams || key === KEYS.actionItems
         ? []
-        : Array.isArray(localValue)
-          ? withoutLegacyDemoRecords(key, localValue).map((record) => sanitizeRecord(key, record))
-          : withoutLegacyDemoSettings(localValue)
+        : key === KEYS.users
+          ? []
+          : Array.isArray(localValue)
+            ? withoutLegacyDemoRecords(key, localValue).map((record) => sanitizeRecord(key, record))
+            : withoutLegacyDemoSettings(localValue)
       continue
     }
 
@@ -623,7 +659,7 @@ const loadWorkspace = async (authUser) => {
         ...sanitizeRecord(key, row.data),
         ...(sharedCollections.has(collection)
           ? { workspaceOwnerId: row.owner_id }
-          : isAdmin && ['companies', 'meetings', 'actionItems'].includes(collection)
+          : isAdminOrEditor && ['companies', 'meetings', 'actionItems'].includes(collection)
           ? { workspaceOwnerId: row.owner_id }
           : {}),
       })))
@@ -647,11 +683,9 @@ const loadWorkspace = async (authUser) => {
   ]
 
   if (shouldImportLocal) {
-    await Promise.all(COLLECTIONS.map(([key]) =>
+    await Promise.all(COLLECTIONS.filter(([key]) => key !== KEYS.users).map(([key]) =>
       persistCollectionForUser(authUser.id, key, values[key])
     ))
-  } else if (!previousUsers.some((record) => record.id === authUser.id)) {
-    await persistCollectionForUser(authUser.id, KEYS.users, values[KEYS.users], previousUsers)
   }
 
   writeLocalWorkspace(authUser.id, values)
