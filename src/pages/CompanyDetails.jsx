@@ -26,6 +26,7 @@ import useLoading from '../hooks/useLoading'
 import { useToast } from '../context/ToastContext'
 import { useAuth } from '../context/AuthContext'
 import { fileSize, formatDate, formatTime, relativeDay, timeAgo } from '../utils/format'
+import { canDeleteRecords } from '../utils/accessControl'
 
 const InfoRow = ({ icon: Icon, label, value, href }) => (
   <div className="flex items-start gap-3 py-2.5">
@@ -66,7 +67,7 @@ const CompanyDetails = () => {
   const [deleteOpen, setDeleteOpen] = useState(false)
 
   const openActions = useMemo(() => actionItems.filter((a) => a.status !== 'Done'), [actionItems])
-  const canManageCompany = !company?.workspaceOwnerId || company.workspaceOwnerId === user?.id
+  const canManageCompany = ['Admin', 'Editor'].includes(user?.role) || !company?.workspaceOwnerId || company.workspaceOwnerId === user?.id
 
   if (loading) return <LoadingSkeleton rows={6} />
   if (!company) {
@@ -109,7 +110,7 @@ const CompanyDetails = () => {
             <Button icon={Plus} onClick={() => navigate(`/meetings/create?companyId=${company.id}`)}>
               Create meeting
             </Button>
-            {canManageCompany && (
+            {canManageCompany && canDeleteRecords(user?.role) && (
               <Button variant="dangerSoft" icon={Trash2} onClick={() => setDeleteOpen(true)}>
                 Delete
               </Button>

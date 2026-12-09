@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import AppLayout from '../components/layout/AppLayout'
-import ProtectedRoute, { PublicOnlyRoute, RoleRoute } from './ProtectedRoute'
+import ProtectedRoute, { ModuleRoute, PublicOnlyRoute, RoleRoute } from './ProtectedRoute'
 import { useAuth } from '../context/AuthContext'
 
 const Login = lazy(() => import('../pages/Login'))
@@ -108,28 +108,28 @@ const AppRoutes = () => {
       <Route path="/reset-password" element={<ResetPassword />} />
       <Route element={<ProtectedRoute />}>
         <Route element={<AppLayout />}>
-          <Route path="/dashboard" element={<Dashboard />} />
-          <Route path="/companies" element={<Companies />} />
-          <Route path="/companies/:id" element={<CompanyDetails />} />
-          <Route path="/meetings" element={<Meetings />} />
-          <Route path="/meetings/create" element={<CreateMeeting />} />
-          <Route path="/meetings/:id" element={<MeetingDetails />} />
-          <Route path="/meetings/:id/edit" element={<EditMeeting />} />
-          <Route path="/action-items" element={<ActionItems />} />
-          <Route path="/documents" element={<Documents />} />
-          <Route path="/teams" element={<Teams />} />
-          <Route path="/teams/:id" element={<TeamDetails />} />
-          <Route path="/users" element={<UsersPage />} />
-          <Route path="/notifications" element={<Notifications />} />
+          <Route path="/dashboard" element={<ModuleRoute module="dashboard"><Dashboard /></ModuleRoute>} />
+          <Route path="/companies" element={<ModuleRoute module="companies"><Companies /></ModuleRoute>} />
+          <Route path="/companies/:id" element={<ModuleRoute module="companies"><CompanyDetails /></ModuleRoute>} />
+          <Route path="/meetings" element={<ModuleRoute module="meetings"><Meetings /></ModuleRoute>} />
+          <Route path="/meetings/create" element={<RoleRoute allowedRoles={['Admin', 'Editor', 'User', 'Guest']}><CreateMeeting /></RoleRoute>} />
+          <Route path="/meetings/:id" element={<ModuleRoute module="meetings"><MeetingDetails /></ModuleRoute>} />
+          <Route path="/meetings/:id/edit" element={<RoleRoute allowedRoles={['Admin', 'Editor', 'User']}><EditMeeting /></RoleRoute>} />
+          <Route path="/action-items" element={<ModuleRoute module="actionItems"><ActionItems /></ModuleRoute>} />
+          <Route path="/documents" element={<ModuleRoute module="documents"><Documents /></ModuleRoute>} />
+          <Route path="/teams" element={<ModuleRoute module="teams"><Teams /></ModuleRoute>} />
+          <Route path="/teams/:id" element={<ModuleRoute module="teams"><TeamDetails /></ModuleRoute>} />
+          <Route path="/users" element={<RoleRoute allowedRoles={['Admin', 'Manager', 'Editor', 'User']}><UsersPage /></RoleRoute>} />
+          <Route path="/notifications" element={<ModuleRoute module="notifications"><Notifications /></ModuleRoute>} />
           <Route
             path="/authentication"
             element={
-              <RoleRoute allowedRoles={['Admin', 'Manager']}>
+              <RoleRoute allowedRoles={['Admin']}>
                 <Authentication />
               </RoleRoute>
             }
           />
-          <Route path="/profile" element={<Profile />} />
+          <Route path="/profile" element={<RoleRoute allowedRoles={['Admin', 'Manager', 'Editor', 'User']}><Profile /></RoleRoute>} />
         </Route>
       </Route>
       <Route path="/" element={<Navigate to="/dashboard" replace />} />

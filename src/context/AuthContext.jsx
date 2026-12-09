@@ -10,6 +10,7 @@ import {
 } from '../services/supabaseSharedWorkspaceService'
 import { supabase } from '../utils/supabase'
 import useStore from '../hooks/useStore'
+import { normalizeRole } from '../utils/accessControl'
 
 const AuthContext = createContext(null)
 
@@ -139,7 +140,8 @@ export const AuthProvider = ({ children }) => {
   const user = useMemo(() => {
     if (!authSession) return null
     const userId = supabase ? authSession.user?.id : authSession.userId
-    return users.find((u) => u.id === userId) || null
+    const profile = users.find((u) => u.id === userId)
+    return profile ? { ...profile, role: normalizeRole(profile.role) } : null
   }, [authSession, users])
 
   const value = useMemo(

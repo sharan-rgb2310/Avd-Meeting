@@ -26,7 +26,7 @@ import { useToast } from '../context/ToastContext'
 import { useAuth } from '../context/AuthContext'
 import { DOCUMENT_TYPES } from '../data/seedData'
 import { fileSize, formatDate, sortBy } from '../utils/format'
-import { canViewDocument } from '../utils/accessControl'
+import { canDeleteRecords, canViewDocument } from '../utils/accessControl'
 
 const TYPE_TONES = { PDF: 'red', DOCX: 'blue', XLSX: 'green', PPTX: 'orange', PNG: 'purple', JPG: 'purple', MP4: 'cyan' }
 
@@ -62,18 +62,19 @@ const Documents = () => {
   const meetingTitle = (id) => meetings.find((m) => m.id === id)?.title || '—'
   const companyName = (id) => companies.find((c) => c.id === id)?.name || '—'
   const uploaderName = (id) => users.find((u) => u.id === id)?.name || 'Unknown'
-  const canManageDocument = (doc) => !doc.workspaceOwnerId || doc.workspaceOwnerId === user?.id
+  const canManageDocument = (doc) =>
+    ['Admin', 'Editor'].includes(user?.role) || !doc.workspaceOwnerId || doc.workspaceOwnerId === user?.id
 
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase()
     const filtered = documents.filter((d) => {
       const meeting = meetings.find((itemMeeting) => String(itemMeeting.id) === String(d.meetingId))
-      const matchesAccess = canViewDocument(d, meeting, user?.id)
+      const matchesAccess = ['Admin', 'Editor'].includes(user?.role) || canViewDocument(d, meeting, user?.id)
       const matchesQuery = !q || [d.name, meetingTitle(d.meetingId), companyName(d.companyId)].some((v) => String(v).toLowerCase().includes(q))
       return matchesAccess && matchesQuery && (!meetingId || d.meetingId === meetingId) && (!companyId || d.companyId === companyId) && (!type || d.type === type)
     })
     return sortBy(filtered, sort.key, sort.dir)
-  }, [documents, search, meetingId, companyId, type, sort, meetings, companies, user?.id])
+  }, [documents, search, meetingId, companyId, type, sort, meetings, companies, user?.id, user?.role])
 
   const { page, setPage, totalPages, slice, pageSize, count } = usePagination(rows, 8)
 
@@ -208,10 +209,14 @@ const Documents = () => {
                   <DropdownItem icon={Edit} onClick={() => { close(); setRenaming(row) }}>
                     Rename
                   </DropdownItem>
-                  <DropdownDivider />
-                  <DropdownItem icon={Trash2} tone="danger" onClick={() => { close(); setPendingDelete(row) }}>
-                    Delete
-                  </DropdownItem>
+                  {canDeleteRecords(user?.role) && (
+                    <>
+                      <DropdownDivider />
+                      <DropdownItem icon={Trash2} tone="danger" onClick={() => { close(); setPendingDelete(row) }}>
+                        Delete
+                      </DropdownItem>
+                    </>
+                  )}
                 </>
               )}
             </>

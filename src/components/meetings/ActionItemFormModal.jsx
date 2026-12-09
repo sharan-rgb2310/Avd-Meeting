@@ -13,12 +13,13 @@ import { todayKey } from '../../utils/format'
 import { getMeetingParticipantIds } from '../../utils/meetingAccess'
 
 const EMPTY = {
-  title: '', description: '', status: 'To Do', priority: 'Medium',
+  title: '', remarks: '', status: 'To Do', priority: 'Medium',
   dueDate: todayKey(), meetingId: '', companyId: '', assigneeId: '',
 }
 
 const ActionItemFormModal = ({ open, onClose, onSubmit, item, meetings = [], companies = [], users = [], lockedMeetingId, lockedCompanyId, userId }) => {
   const { toast } = useToast()
+  const { description: legacyDescription, ...itemValues } = item || {}
   const draft = usePersistentFormDraft({
     module: 'actionItems',
     scope: item ? `edit:${item.id}` : `create:${lockedMeetingId || ''}:${lockedCompanyId || ''}`,
@@ -26,9 +27,18 @@ const ActionItemFormModal = ({ open, onClose, onSubmit, item, meetings = [], com
     enabled: open,
     initialValues: {
       ...EMPTY,
-      ...(item || {}),
+      ...itemValues,
+      remarks: item?.remarks ?? legacyDescription ?? '',
       meetingId: item?.meetingId || lockedMeetingId || '',
       companyId: item?.companyId || lockedCompanyId || '',
+    },
+    deserializeValues: async (payload) => {
+      const { description: legacyDescription, ...draftValues } = payload || {}
+      return {
+        ...EMPTY,
+        ...draftValues,
+        remarks: draftValues.remarks ?? legacyDescription ?? '',
+      }
     },
   })
   const { values, setValues } = draft
@@ -119,7 +129,7 @@ const ActionItemFormModal = ({ open, onClose, onSubmit, item, meetings = [], com
         <fieldset disabled={!draft.ready || saving} className="contents">
         <Input label="Title" value={values.title} onChange={set('title')} error={errors.title} placeholder="Review Q3 sales report" containerClassName="sm:col-span-2" />
         <div className="sm:col-span-2">
-          <Textarea label="Description" value={values.description} onChange={set('description')} placeholder="What needs to happen, and what does done look like?" />
+          <Textarea label="Remarks" value={values.remarks} onChange={set('remarks')} placeholder="Add remarks or context for this action item." />
         </div>
         <Select
           label="Assignee"

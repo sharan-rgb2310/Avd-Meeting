@@ -27,6 +27,7 @@ const greeting = () => {
 const Dashboard = () => {
   const navigate = useNavigate()
   const { user } = useAuth()
+  const isGuest = user?.role === 'Guest'
   const loading = useLoading(380)
 
   const [schedule] = useStore(getMeetingScheduleStats)
@@ -76,11 +77,11 @@ const Dashboard = () => {
     <div className="space-y-5">
       <PageHeader
         title={`${greeting()}, ${firstName} 👋`}
-        actions={
+        actions={!isGuest && (
           <Button icon={Plus} onClick={() => navigate('/meetings/create')}>
             Create meeting
           </Button>
-        }
+        )}
       />
 
       {loading ? (
@@ -96,16 +97,18 @@ const Dashboard = () => {
             ))}
           </section>
 
-          <section className="grid gap-4 xl:grid-cols-2">
-            <RecentMeetings meetings={recentMeetings} companies={companies} />
-            <RecentActionItems items={openItems} users={users} />
+          <section className={`grid gap-4 ${isGuest ? '' : 'xl:grid-cols-2'}`}>
+            <RecentMeetings meetings={recentMeetings} companies={isGuest ? [] : companies} />
+            {!isGuest && <RecentActionItems items={openItems} users={users} />}
           </section>
 
-          <section className="grid gap-4 xl:grid-cols-3">
-            <MeetingsByStatusChart data={byStatus} />
-            <MeetingActivityChart data={activity} />
-            <ActionCompletionChart data={completion} />
-          </section>
+          {!isGuest && (
+            <section className="grid gap-4 xl:grid-cols-3">
+              <MeetingsByStatusChart data={byStatus} />
+              <MeetingActivityChart data={activity} />
+              <ActionCompletionChart data={completion} />
+            </section>
+          )}
         </>
       )}
     </div>

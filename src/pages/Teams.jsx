@@ -24,7 +24,7 @@ import { useToast } from '../context/ToastContext'
 import { useAuth } from '../context/AuthContext'
 import { DEPARTMENTS } from '../data/seedData'
 import { sortBy } from '../utils/format'
-import { isTeamMember } from '../utils/accessControl'
+import { canDeleteRecords, isTeamMember } from '../utils/accessControl'
 
 const Teams = () => {
   const navigate = useNavigate()
@@ -48,12 +48,12 @@ const Teams = () => {
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase()
     const filtered = teams.filter((t) => {
-      const matchesAccess = isTeamMember(t, user?.id)
+      const matchesAccess = ['Admin', 'Editor'].includes(user?.role) || isTeamMember(t, user?.id)
       const matchesQuery = !q || [t.name, t.department, userName(t.leadId)].some((v) => String(v).toLowerCase().includes(q))
       return matchesAccess && matchesQuery && (!department || t.department === department) && (!status || t.status === status)
     })
     return sortBy(filtered, sort.key, sort.dir)
-  }, [teams, search, department, status, sort, users, user?.id])
+  }, [teams, search, department, status, sort, users, user?.id, user?.role])
 
   const { page, setPage, totalPages, slice, pageSize, count } = usePagination(rows, 8)
   const hasFilters = Boolean(search || department || status)
@@ -98,10 +98,14 @@ const Teams = () => {
               <DropdownItem icon={Edit} onClick={() => { close(); setEditing(row); setFormOpen(true) }}>
                 Edit team
               </DropdownItem>
-              <DropdownDivider />
-              <DropdownItem icon={Trash2} tone="danger" onClick={() => { close(); setPendingDelete(row) }}>
-                Delete team
-              </DropdownItem>
+              {canDeleteRecords(user?.role) && (
+                <>
+                  <DropdownDivider />
+                  <DropdownItem icon={Trash2} tone="danger" onClick={() => { close(); setPendingDelete(row) }}>
+                    Delete team
+                  </DropdownItem>
+                </>
+              )}
             </div>
           )}
         </Dropdown>

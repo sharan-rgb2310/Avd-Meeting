@@ -6,10 +6,12 @@ import GlobalSearch from './GlobalSearch'
 import NotificationCenter from '../notifications/NotificationCenter'
 import Logo from '../common/Logo'
 import { useAuth } from '../../context/AuthContext'
+import { canAccessModule } from '../../utils/accessControl'
 
 const TopHeader = ({ onOpenMenu }) => {
   const { user, logout } = useAuth()
   const navigate = useNavigate()
+  const guest = user?.role === 'Guest'
 
   return (
     <header className="sticky top-0 z-20 flex h-16 items-center gap-3 border-b border-line bg-white/95 px-4 backdrop-blur lg:px-6">
@@ -26,10 +28,10 @@ const TopHeader = ({ onOpenMenu }) => {
         <Logo size="sm" tone="dark" />
       </span>
 
-      <GlobalSearch className="hidden flex-1 sm:block max-w-md" />
+      {!guest && <GlobalSearch className="hidden flex-1 sm:block max-w-md" />}
 
       <div className="ml-auto flex items-center gap-1.5">
-        <NotificationCenter />
+        {canAccessModule(user?.role, 'notifications') && <NotificationCenter />}
         <Dropdown
           panelClassName="w-[210px]"
           trigger={({ toggle }) => (
@@ -54,12 +56,16 @@ const TopHeader = ({ onOpenMenu }) => {
                 <p className="truncate text-xs text-muted">{user?.email}</p>
               </div>
               <DropdownDivider />
-              <DropdownItem icon={UserIcon} onClick={() => { close(); navigate('/profile') }}>
-                Profile
-              </DropdownItem>
-              <DropdownItem icon={Settings} onClick={() => { close(); navigate('/authentication') }}>
-                Workspace settings
-              </DropdownItem>
+              {!guest && (
+                <DropdownItem icon={UserIcon} onClick={() => { close(); navigate('/profile') }}>
+                  Profile
+                </DropdownItem>
+              )}
+              {user?.role === 'Admin' && (
+                <DropdownItem icon={Settings} onClick={() => { close(); navigate('/authentication') }}>
+                  Workspace settings
+                </DropdownItem>
+              )}
               <DropdownDivider />
               <DropdownItem icon={LogOut} tone="danger" onClick={() => { close(); logout(); navigate('/login', { replace: true }) }}>
                 Sign out

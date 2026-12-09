@@ -1,6 +1,5 @@
 export const DEPARTMENTS = ['Sales', 'Engineering', 'Product', 'Marketing', 'Operations', 'Finance', 'HR', 'IT']
-export const ROLES = ['Admin', 'Manager', 'Group Manager', 'Editor', 'Viewer']
-export const LEGACY_ROLES = ['Team Member', 'Manual Add']
+export const ROLES = ['Admin', 'Manager', 'Editor', 'User', 'Guest']
 export const USER_STATUSES = ['Activated', 'Invited', 'Inactive', 'Not Invited']
 export const AUTH_METHODS = ['Email', 'Google', 'Single Sign-On']
 export const COMPANY_STATUSES = ['Active', 'Inactive', 'Prospect', 'Customer']

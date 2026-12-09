@@ -1,9 +1,9 @@
 import { KEYS, getData, setData, clearData, session, findItem } from './storageService'
 import { supabase } from '../utils/supabase'
+import { ROLES } from '../data/seedData'
 
 const AUTH_KEY = KEYS.auth
 const PASSWORD_RECOVERY_KEY = 'avdynamics:password-recovery'
-const MAX_ADMIN_ACCOUNTS = 3
 
 export const hasPasswordRecoverySession = () =>
   window.sessionStorage.getItem(PASSWORD_RECOVERY_KEY) === 'true'
@@ -51,20 +51,6 @@ export const getCurrentUser = () => {
   return findItem(KEYS.users, current.userId)
 }
 
-export const getAdminSignupAvailability = async () => {
-  if (!supabase) {
-    const adminCount = getData(KEYS.users, []).filter((user) => user.role === 'Admin').length
-    return adminCount < MAX_ADMIN_ACCOUNTS
-  }
-
-  const { data, error } = await supabase.functions.invoke('signup-role-options')
-  if (error) throw new Error(error.message || 'Admin role availability could not be checked.')
-  if (typeof data?.available !== 'boolean') {
-    throw new Error('Admin role availability returned an invalid response.')
-  }
-  return data.available
-}
-
 export const login = async ({ email, password, remember = false }) => {
   if (supabase) {
     const { data, error } = await supabase.auth.signInWithPassword({
@@ -100,22 +86,17 @@ export const login = async ({ email, password, remember = false }) => {
 
 export const signUp = async ({ name, email, role, password }) => {
   const normalizedRole = typeof role === 'string' ? role.trim() : ''
-  if (!normalizedRole) {
-    return { ok: false, field: 'role', error: 'Enter your role.' }
-  }
-  if (normalizedRole.length > 80) {
-    return { ok: false, field: 'role', error: 'Role must be 80 characters or fewer.' }
-  }
-  const selectedRole = normalizedRole.toLowerCase() === 'admin' ? 'Admin' : normalizedRole
-  if (selectedRole === 'Admin') {
-    try {
-      if (!await getAdminSignupAvailability()) {
-        return { ok: false, field: 'role', error: 'All Admin signup positions have been taken. Choose another role.' }
-      }
-    } catch (error) {
-      return { ok: false, error: error.message || 'Admin role availability could not be checked.' }
+  const allowedSignupRoles = supabase ? ['User', 'Guest'] : ROLES.filter((role) => role !== 'Manager')
+  if (!allowedSignupRoles.includes(normalizedRole)) {
+    return {
+      ok: false,
+      field: 'role',
+      error: supabase
+        ? 'Choose User or Guest. Admin and Editor access is assigned by an Admin.'
+        : 'Choose Admin, Editor, User, or Guest.',
     }
   }
+  const selectedRole = normalizedRole
   if (supabase) {
     const { data, error } = await supabase.auth.signUp({
       email: String(email).trim().toLowerCase(),

@@ -3,6 +3,8 @@ import { uid } from '../utils/format'
 import { syncUserDirectory } from './supabaseSharedWorkspaceService'
 import { supabase } from '../utils/supabase'
 import { getCurrentSession } from './authService'
+import { ROLE_NAMES, normalizeRole as normalizeKnownRole } from '../utils/accessControl'
+import { assertEmailChangeWasAccepted } from './emailChangeResponse'
 
 const invokeUserFunction = async (body) => {
   const { data, error } = await supabase.functions.invoke('manage-workspace-user', { body })
@@ -29,37 +31,34 @@ const requireCurrentAccount = async (id) => {
 }
 
 const normalizeRole = (value) => {
-  if (typeof value !== 'string') throw new Error('Enter a role.')
-  const role = value.trim()
-  if (role.length > 80) throw new Error('Role must be 80 characters or fewer.')
-  if (!role) return null
-  return role.toLowerCase() === 'admin' ? 'Admin' : role
+  if (typeof value !== 'string' || !ROLE_NAMES.includes(value.trim())) {
+    throw new Error('Choose Admin, Manager, Editor, User, or Guest.')
+  }
+  return normalizeKnownRole(value)
 }
 
-const guardLocalAdminChange = (userId, role) => {
+const currentRole = () => {
+  const sessionUserId = getCurrentSession()?.userId
+  const role = listUsers().find((user) => user.id === sessionUserId)?.role
+  return role ? normalizeKnownRole(role) : null
+}
+
+const requireLocalRole = (roles, message) => {
+  if (!roles.includes(currentRole())) throw new Error(message)
+}
+
+const guardLocalRoleChange = (userId, role) => {
   const users = listUsers()
   const current = users.find((user) => user.id === userId)
-  const currentSession = getCurrentSession()
-  if (currentSession?.userId === userId && current?.role !== 'Admin' && role === 'Admin') {
-    throw new Error('Only an existing administrator can assign Admin access from Profile settings.')
-  }
-  if (role === 'Admin' && current?.role !== 'Admin' && users.filter((user) => user.role === 'Admin').length >= 3) {
-    throw new Error('A maximum of three workspace administrators is allowed.')
-  }
-  if (
-    current?.role === 'Admin' &&
-    current.status === 'Activated' &&
-    role !== 'Admin' &&
-    !users.some((user) => user.id !== userId && user.role === 'Admin' && user.status === 'Activated')
-  ) {
-    throw new Error('At least one active workspace administrator must remain.')
+  if (current?.role !== role) {
+    requireLocalRole(['Admin'], 'Only an Admin can change account roles.')
   }
 }
 
 const withLocalRole = (userId, patch) => {
   if (!Object.prototype.hasOwnProperty.call(patch, 'role')) return patch
   const role = normalizeRole(patch.role)
-  guardLocalAdminChange(userId, role)
+  guardLocalRoleChange(userId, role)
   return { ...patch, role }
 }
 
@@ -67,6 +66,7 @@ export const listUsers = () => getData(KEYS.users, [])
 export const getUser = (id) => findItem(KEYS.users, id)
 
 export const createUser = async (values) => {
+  if (!supabase) requireLocalRole(['Admin', 'Editor', 'Manager'], 'Only an Admin, Editor, or Manager can add users.')
   if (supabase) {
     await invokeUserFunction({
       action: 'createUser',
@@ -91,7 +91,11 @@ export const createUser = async (values) => {
   }
 
   const role = normalizeRole(values.role)
-  guardLocalAdminChange(null, role)
+  if (currentRole() !== 'Admin' && role !== 'User' && !(currentRole() === 'Manager' && role === 'Guest')) {
+    throw new Error(currentRole() === 'Manager'
+      ? 'Managers can assign only User or Guest roles.'
+      : 'Editors can assign only User roles.')
+  }
   const userValues = { ...values }
   delete userValues.password
   return addItem(KEYS.users, {
@@ -107,14 +111,24 @@ export const createUser = async (values) => {
 
 export const updateUser = async (id, patch) => {
   if (supabase) {
-    await requireCurrentAccount(id)
-    const { profile } = await invokeUserFunction({
+    const caller = await requireCurrentAccount(id)
+    const result = await invokeUserFunction({
       action: 'updateSelf',
       name: patch.name,
       role: patch.role,
+      ...(patch.email && patch.email.trim().toLowerCase() !== caller.email?.toLowerCase()
+        ? { email: patch.email }
+        : {}),
       department: patch.department,
       title: patch.title,
       phone: patch.phone,
+    })
+    const { profile, emailChange } = result
+    assertEmailChangeWasAccepted({
+      requestedEmail: patch.email,
+      currentEmail: caller.email,
+      profile,
+      emailChange,
     })
     updateItem(KEYS.users, id, {
       name: profile.name,
@@ -124,25 +138,54 @@ export const updateUser = async (id, patch) => {
       title: profile.title || '',
       phone: profile.phone || '',
       email: profile.email,
+      pendingEmail: emailChange?.status === 'pending_verification' ? emailChange.email : null,
       isAuthAccount: true,
       workspaceShared: true,
     })
-    await syncUserDirectory()
-    return findItem(KEYS.users, id)
+    let directorySyncError
+    try {
+      await syncUserDirectory({ force: true })
+    } catch (error) {
+      directorySyncError = error instanceof Error ? error.message : 'The user directory could not be refreshed.'
+    }
+    return { profile: findItem(KEYS.users, id), emailChange, directorySyncError }
   }
+  requireLocalRole(['Admin', 'Editor', 'Manager'], 'Only an Admin, Editor, or Manager can edit profiles.')
   return updateItem(KEYS.users, id, withLocalRole(id, patch))
 }
 
 export const updateManagedUser = async (id, patch) => {
-  if (!supabase) return updateItem(KEYS.users, id, withLocalRole(id, patch))
-  const { profile } = await invokeUserFunction({
+  if (!supabase) {
+    requireLocalRole(['Admin', 'Editor', 'Manager'], 'Only an Admin, Editor, or Manager can edit profiles.')
+    if (
+      currentRole() !== 'Admin' &&
+      patch.email !== undefined &&
+      String(patch.email).trim().toLowerCase() !== String(getUser(id)?.email || '').trim().toLowerCase()
+    ) {
+      throw new Error('Only an Admin can change another user’s email address.')
+    }
+    if (currentRole() !== 'Admin' && normalizeKnownRole(getUser(id)?.role) === 'Admin'
+      && Object.keys(patch).some((key) => key !== 'email')) {
+      throw new Error('Only the email address can be updated for Admin profiles.')
+    }
+    return updateItem(KEYS.users, id, withLocalRole(id, patch))
+  }
+  const result = await invokeUserFunction({
     action: 'updateUser',
     userId: id,
+    email: patch.email,
     name: patch.name,
     role: patch.role,
     department: patch.department,
     title: patch.title,
     phone: patch.phone,
+  })
+  const { profile, emailChange } = result
+  assertEmailChangeWasAccepted({
+    requestedEmail: patch.email,
+    currentEmail: getUser(id)?.email,
+    profile,
+    emailChange,
   })
   updateItem(KEYS.users, id, {
     name: profile.name,
@@ -152,14 +195,21 @@ export const updateManagedUser = async (id, patch) => {
     title: profile.title || '',
     phone: profile.phone || '',
     email: profile.email,
+    pendingEmail: emailChange?.status === 'pending_verification' ? emailChange.email : null,
     isAuthAccount: true,
     workspaceShared: true,
   })
-  await syncUserDirectory()
-  return findItem(KEYS.users, id)
+  let directorySyncError
+  try {
+    await syncUserDirectory({ force: true })
+  } catch (error) {
+    directorySyncError = error instanceof Error ? error.message : 'The user directory could not be refreshed.'
+  }
+  return { profile: findItem(KEYS.users, id), emailChange, directorySyncError }
 }
 
 export const setUserBlocked = async (id, blocked) => {
+  if (!supabase) requireLocalRole(['Admin'], 'Only an Admin can activate or deactivate accounts.')
   if (!supabase) throw new Error('Admin account controls require a Supabase connection.')
   await invokeUserFunction({
     action: blocked ? 'blockUser' : 'unblockUser',
@@ -169,12 +219,20 @@ export const setUserBlocked = async (id, blocked) => {
 }
 
 export const removeManagedUser = async (id) => {
-  if (!supabase) return deleteItem(KEYS.users, id)
+  if (!supabase) {
+    requireLocalRole(['Admin', 'Manager'], 'Only an Admin or Manager can delete users.')
+    const target = getUser(id)
+    if (currentRole() === 'Manager' && (id === getCurrentSession()?.userId || normalizeKnownRole(target?.role) === 'Admin')) {
+      throw new Error('Managers cannot delete their own account or an Admin account.')
+    }
+    return deleteItem(KEYS.users, id)
+  }
   await invokeUserFunction({ action: 'deleteUser', userId: id })
   await syncUserDirectory()
 }
 
 export const removeUser = async (id) => {
+  if (!supabase) requireLocalRole(['Admin'], 'Only an Admin can delete user accounts.')
   if (supabase) {
     await requireCurrentAccount(id)
     const result = await invokeUserFunction({ action: 'deleteSelf' })

@@ -1,5 +1,24 @@
 import { getMeetingParticipantIds } from './meetingAccess.js'
 
+export const ROLE_NAMES = ['Admin', 'Manager', 'Editor', 'User', 'Guest']
+
+export const normalizeRole = (role) => {
+  const normalized = String(role || '').trim().toLowerCase()
+  if (normalized === 'admin') return 'Admin'
+  if (normalized === 'manager') return 'Manager'
+  if (['editor', 'group manager', 'project manager'].includes(normalized)) return 'Editor'
+  if (normalized === 'guest' || normalized === 'viewer') return 'Guest'
+  return 'User'
+}
+
+export const canManageUsers = (role) => ['Admin', 'Editor', 'Manager'].includes(role)
+export const canChangeRoles = (role) => role === 'Admin'
+export const canEditProfiles = (role) => ['Admin', 'Editor', 'Manager'].includes(role)
+export const canDeleteUsers = (role) => ['Admin', 'Manager'].includes(role)
+export const canDeleteRecords = (role) => !['Editor', 'Guest', 'Manager'].includes(role)
+export const canAccessModule = (role, module) =>
+  role !== 'Guest' || ['dashboard', 'meetings'].includes(module)
+
 export const isTeamMember = (team, userId) => {
   if (!team || !userId) return false
   return (team.memberIds || []).map(String).includes(String(userId))

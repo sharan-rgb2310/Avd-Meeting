@@ -27,8 +27,10 @@ export const canUserViewMeeting = (meeting, userId) => {
     || meeting.sharedOwnerId
     || meeting.createdBy
     || meeting.created_by
+  const responsibleId = meeting.responsible_id || meeting.responsibleId
 
   return String(ownerId || '') === currentUserId
+    || String(responsibleId || '') === currentUserId
     || getMeetingParticipantIds(meeting).includes(currentUserId)
 }
 
