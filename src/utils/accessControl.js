@@ -27,13 +27,20 @@ export const isTeamMember = (team, userId) => {
 export const canViewActionItem = (item, meeting, userId) => {
   if (!item || !userId) return false
   const currentUserId = String(userId)
-  if (String(item.assigneeId || '') === currentUserId) return true
+  if (
+    String(item.assigneeId || '') === currentUserId ||
+    String(item.createdBy || '') === currentUserId
+  ) return true
 
   if (item.meetingId) {
-    return Boolean(meeting) && getMeetingParticipantIds(meeting).includes(currentUserId)
+    if (!meeting) return false
+    const meetingOwnerId = meeting.ownerId || meeting.owner_id ||
+      meeting.workspaceOwnerId || meeting.sharedOwnerId || meeting.createdBy || meeting.created_by
+    return String(meetingOwnerId || '') === currentUserId ||
+      getMeetingParticipantIds(meeting).includes(currentUserId)
   }
 
-  return String(item.createdBy || '') === currentUserId
+  return false
 }
 
 export const canViewDocument = (document, meeting, userId) => {

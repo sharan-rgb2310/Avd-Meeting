@@ -41,7 +41,7 @@ const Dashboard = () => {
 
   const recentMeetings = useMemo(() => sortBy(meetings, 'updatedAt', 'desc').slice(0, 4), [meetings])
   const openItems = useMemo(
-    () => sortBy(actionItems.filter((a) => a.status !== 'Done'), 'dueDate', 'asc').slice(0, 4),
+    () => sortBy(actionItems.filter((a) => a.status !== 'Done'), 'dueDate', 'asc').slice(0, 5),
     [actionItems]
   )
 

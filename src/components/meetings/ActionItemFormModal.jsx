@@ -13,7 +13,7 @@ import { todayKey } from '../../utils/format'
 import { getMeetingParticipantIds } from '../../utils/meetingAccess'
 
 const EMPTY = {
-  title: '', remarks: '', status: 'To Do', priority: 'Medium',
+  title: '', remarks: '', status: 'In Progress', priority: 'Medium',
   dueDate: todayKey(), meetingId: '', companyId: '', assigneeId: '',
 }
 

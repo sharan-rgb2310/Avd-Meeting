@@ -13,11 +13,11 @@ const STATUS_COLORS = {
 }
 
 const ACTION_COLORS = {
-  'To Do': '#2563EB',
   'In Progress': '#06B6D4',
   Review: '#2563EB',
   Blocked: '#EF4444',
   Done: '#10B981',
+  Remarks: '#7C3AED',
 }
 
 const axisProps = {

@@ -488,7 +488,7 @@ const refreshSharedWorkspaceRecords = async (authUserId) => {
     supabase
       .from('workspace_records')
       .select('owner_id, collection, record_id, data')
-      .in('collection', [...sharedCollections])
+      .in('collection', [...sharedCollections, 'notifications'])
       .order('updated_at', { ascending: false }),
     supabase.from('shared_meetings').select('id, owner_id, participant_ids, data'),
   ])
@@ -555,6 +555,10 @@ const refreshSharedWorkspaceRecords = async (authUserId) => {
       if (!key) continue
       setData(key, withoutLegacyDemoRecords(key, rowsByCollection.get(collection) || []))
     }
+    setData(
+      KEYS.notifications,
+      withoutLegacyDemoRecords(KEYS.notifications, rowsByCollection.get('notifications') || [])
+    )
   })
 }
 

@@ -22,6 +22,7 @@ const GENERIC_TONES = {
   Review: 'blue',
   Blocked: 'red',
   Done: 'green',
+  Remarks: 'purple',
 }
 
 const StatusBadge = ({ status, kind = 'meeting', className }) => {

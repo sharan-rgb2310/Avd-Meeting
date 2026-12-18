@@ -248,7 +248,7 @@ export const subscribeToSharedWorkspace = (authUser) => {
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'workspace_records' }, (payload) => {
         const collection = payload.new?.collection || payload.old?.collection
-        if (['companies', 'meetings', 'actionItems', 'documents', 'activity'].includes(collection)) {
+        if (['companies', 'meetings', 'actionItems', 'documents', 'activity', 'notifications'].includes(collection)) {
           refresh(() => syncSharedWorkspaceRecords(authUser))
         }
       })

@@ -1,8 +1,7 @@
 import { useNavigate } from 'react-router-dom'
 import { Bell, CalendarDays, CheckSquare, AtSign, FileText, Info, CheckCheck } from 'lucide-react'
 import Dropdown from '../ui/Dropdown'
-import { KEYS, getData } from '../../services/storageService'
-import { markAllRead, markRead } from '../../services/notificationsService'
+import { markAllRead, markRead, listNotifications } from '../../services/notificationsService'
 import useStore from '../../hooks/useStore'
 import { cx, timeAgo } from '../../utils/format'
 
@@ -15,7 +14,7 @@ const ICONS = {
 }
 
 const NotificationCenter = () => {
-  const [notifications] = useStore(() => getData(KEYS.notifications, []))
+  const [notifications] = useStore(listNotifications)
   const navigate = useNavigate()
   const unread = notifications.filter((n) => !n.read).length
   const recent = notifications.slice(0, 6)
