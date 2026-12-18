@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { Plus } from 'lucide-react'
 import PageHeader from '../components/common/PageHeader'
 import FilterBar from '../components/common/FilterBar'
@@ -11,7 +12,10 @@ import LoadingSkeleton from '../components/common/LoadingSkeleton'
 import KanbanBoard from '../components/actionItems/KanbanBoard'
 import ActionItemFormModal from '../components/meetings/ActionItemFormModal'
 import { KEYS, getData } from '../services/storageService'
-import { createActionItem, moveActionItem, removeActionItem, updateActionItem } from '../services/actionItemsService'
+import {
+  addActionItemProgress, createActionItem, deleteActionItemProgress, editActionItemProgress,
+  moveActionItem, removeActionItem, updateActionItem,
+} from '../services/actionItemsService'
 import { persistFormSubmission } from '../services/formDraftService'
 import useStore from '../hooks/useStore'
 import useLoading from '../hooks/useLoading'
@@ -22,6 +26,8 @@ import { getMeetingParticipantIds } from '../utils/meetingAccess'
 import { canDeleteRecords, canViewActionItem } from '../utils/accessControl'
 
 const ActionItems = () => {
+  const [searchParams] = useSearchParams()
+  const updateActionId = searchParams.get('updates')
   const { toast } = useToast()
   const { user } = useAuth()
   const loading = useLoading(380)
@@ -130,6 +136,22 @@ const ActionItems = () => {
             moveActionItem(item.id, status, user?.name)
             toast(`Moved to ${status}.`, 'info')
           }}
+          onProgressUpdate={async (item, message) => {
+            const previousActionItems = getData(KEYS.actionItems, [])
+            addActionItemProgress(item.id, message, user?.name, user?.id)
+            await persistFormSubmission(KEYS.actionItems, previousActionItems)
+          }}
+          onProgressEdit={async (item, updateId, message) => {
+            const previousActionItems = getData(KEYS.actionItems, [])
+            editActionItemProgress(item.id, updateId, message, user?.name, user?.id)
+            await persistFormSubmission(KEYS.actionItems, previousActionItems)
+          }}
+          onProgressDelete={async (item, updateId) => {
+            const previousActionItems = getData(KEYS.actionItems, [])
+            deleteActionItemProgress(item.id, updateId, user?.name, user?.id)
+            await persistFormSubmission(KEYS.actionItems, previousActionItems)
+          }}
+          openUpdatesActionId={updateActionId}
         />
       )}
 

@@ -24,9 +24,9 @@ import Tabs from '../components/ui/Tabs'
 import useStore from '../hooks/useStore'
 import useLoading from '../hooks/useLoading'
 import { useToast } from '../context/ToastContext'
-import { KEYS, getData } from '../services/storageService'
 import {
   getSettings,
+  listNotifications,
   markAllRead,
   markRead,
   saveSection,
@@ -69,7 +69,7 @@ const Notifications = () => {
   const [tab, setTab] = useState('inbox')
 
   const [settings] = useStore(() => getSettings())
-  const [items] = useStore(() => getData(KEYS.notifications, []))
+  const [items] = useStore(listNotifications)
 
   const unread = useMemo(() => items.filter((n) => !n.read).length, [items])
   const sorted = useMemo(
@@ -160,7 +160,9 @@ const Notifications = () => {
                           <span className="text-[13px] font-medium text-ink truncate">{n.title}</span>
                           {!n.read && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand" aria-label="Unread" />}
                         </span>
-                        {n.message && <span className="mt-0.5 block text-xs text-muted">{n.message}</span>}
+                        {(n.body || n.message) && (
+                          <span className="mt-0.5 block text-xs text-muted">{n.body || n.message}</span>
+                        )}
                       </span>
                       <span className="shrink-0 text-xs text-slate-400">{timeAgo(n.createdAt)}</span>
                     </button>

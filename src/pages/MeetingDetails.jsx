@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   Building2, CalendarDays, CheckSquare, Clock, Edit, FileText, Link as LinkIcon, ListChecks, MapPin, MessageSquare,
   Plus, Repeat, StickyNote, Trash2, UserCheck, UserPlus, Users2, Video, X,
@@ -13,6 +13,7 @@ import Tabs from '../components/ui/Tabs'
 import Avatar from '../components/ui/Avatar'
 import StatusBadge from '../components/ui/StatusBadge'
 import PriorityBadge from '../components/ui/PriorityBadge'
+import ActionProgress from '../components/actionItems/ActionProgress'
 import EmptyState from '../components/common/EmptyState'
 import ConfirmDialog from '../components/common/ConfirmDialog'
 import ErrorState from '../components/common/ErrorState'
@@ -25,7 +26,10 @@ import { KEYS, getData } from '../services/storageService'
 import {
   addParticipant, removeMeeting, removeParticipant, rescheduleMeeting, setMeetingStatus,
 } from '../services/meetingsService'
-import { createActionItem, removeActionItem, updateActionItem } from '../services/actionItemsService'
+import {
+  addActionItemProgress, createActionItem, deleteActionItemProgress, editActionItemProgress,
+  removeActionItem, updateActionItem,
+} from '../services/actionItemsService'
 import { createDocument, removeDocument } from '../services/documentsService'
 import { persistFormSubmission } from '../services/formDraftService'
 import useStore from '../hooks/useStore'
@@ -69,6 +73,8 @@ const Field = ({ icon: Icon, label, children, action }) => (
 
 const MeetingDetails = () => {
   const { id } = useParams()
+  const [searchParams] = useSearchParams()
+  const updateActionId = searchParams.get('updates')
   const navigate = useNavigate()
   const { toast } = useToast()
   const { user } = useAuth()
@@ -84,7 +90,7 @@ const MeetingDetails = () => {
   const [meetingPeopleLoading, setMeetingPeopleLoading] = useState(false)
   const [meetingPeopleError, setMeetingPeopleError] = useState(false)
 
-  const [tab, setTab] = useState('meeting')
+  const [tab, setTab] = useState(updateActionId ? 'actions' : 'meeting')
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [rescheduleOpen, setRescheduleOpen] = useState(false)
@@ -126,6 +132,10 @@ const MeetingDetails = () => {
     }
   }, [meeting?.id, meetingPeopleKey])
 
+  useEffect(() => {
+    if (updateActionId) setTab('actions')
+  }, [updateActionId])
+
   const userById = useMemo(() => Object.fromEntries(
     [...users, ...meetingPeople].map((person) => [String(person.id), person])
   ), [users, meetingPeople])
@@ -150,6 +160,21 @@ const MeetingDetails = () => {
   }
 
   const participants = meeting.participants || []
+  const saveActionProgress = async (action, message) => {
+    const previousActionItems = getData(KEYS.actionItems, [])
+    addActionItemProgress(action.id, message, user?.name, user?.id)
+    await persistFormSubmission(KEYS.actionItems, previousActionItems)
+  }
+  const editActionProgress = async (action, updateId, message) => {
+    const previousActionItems = getData(KEYS.actionItems, [])
+    editActionItemProgress(action.id, updateId, message, user?.name, user?.id)
+    await persistFormSubmission(KEYS.actionItems, previousActionItems)
+  }
+  const deleteActionProgress = async (action, updateId) => {
+    const previousActionItems = getData(KEYS.actionItems, [])
+    deleteActionItemProgress(action.id, updateId, user?.name, user?.id)
+    await persistFormSubmission(KEYS.actionItems, previousActionItems)
+  }
 
   return (
     <div className="space-y-5">
@@ -382,27 +407,37 @@ const MeetingDetails = () => {
           ) : (
             <ul className="divide-y divide-line">
               {actionItems.map((a) => (
-                <li key={a.id} className="flex flex-wrap items-center gap-3 px-5 py-3.5">
-                  <Avatar name={userById[a.assigneeId]?.name || 'Unassigned'} size="sm" />
-                  <div className="min-w-[180px] flex-1">
-                    <p className="text-[13px] font-medium text-ink">{a.title}</p>
-                    <p className="text-xs text-muted">Due {relativeDay(a.dueDate)} · {userById[a.assigneeId]?.name || 'Unassigned'}</p>
-                    {(a.remarks ?? a.description) && (
-                      <p className="mt-1 text-xs text-muted">{a.remarks ?? a.description}</p>
+                <li key={a.id} className="relative px-5 py-3.5">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <Avatar name={userById[a.assigneeId]?.name || 'Unassigned'} size="sm" />
+                    <div className="min-w-[180px] flex-1">
+                      <p className="text-[13px] font-medium text-ink">{a.title}</p>
+                      <p className="text-xs text-muted">Due {relativeDay(a.dueDate)} · {userById[a.assigneeId]?.name || 'Unassigned'}</p>
+                      {(a.remarks ?? a.description) && (
+                        <p className="mt-1 text-xs text-muted">{a.remarks ?? a.description}</p>
+                      )}
+                    </div>
+                    <PriorityBadge priority={a.priority} />
+                    <StatusBadge status={a.status} kind="generic" />
+                    {canManageMeeting && canDeleteRecords(user?.role) && (
+                      <button
+                        type="button"
+                        onClick={() => setPendingAction(a)}
+                        aria-label={`Delete ${a.title}`}
+                        className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-red-50 hover:text-danger"
+                      >
+                        <Trash2 size={14} />
+                      </button>
                     )}
                   </div>
-                  <PriorityBadge priority={a.priority} />
-                  <StatusBadge status={a.status} kind="generic" />
-                  {canManageMeeting && canDeleteRecords(user?.role) && (
-                    <button
-                      type="button"
-                      onClick={() => setPendingAction(a)}
-                      aria-label={`Delete ${a.title}`}
-                      className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-red-50 hover:text-danger"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  )}
+                  <ActionProgress
+                    item={a}
+                    currentUserId={user?.id}
+                    openUpdates={String(a.id) === String(updateActionId || '')}
+                    onSubmit={saveActionProgress}
+                    onEdit={editActionProgress}
+                    onDelete={deleteActionProgress}
+                  />
                 </li>
               ))}
             </ul>
